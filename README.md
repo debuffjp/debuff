@@ -70,6 +70,7 @@ More in [Why debuff](https://debuff.jp/docs/why). Agents can start from [llms.tx
 | [`myaku`](./packages/myaku) | Frame profiler for any web game: finds the hitches players feel and says why in plain words. Standalone; `debuff dev` runs it for you |
 | [`plonkjs`](./packages/plonk) | Game music made in code: songs as text, synthesized live with Web Audio, under 4 kB brotli. Standalone; plays through `audio.bus("music")` |
 | [`keiko`](./tooling/keiko) | Fast, deterministic logic tests for any web game: the real game in Node, no browser. Standalone; debuff integrates it |
+| [`@debuffjp/lockstep`](./tooling/lockstep) | Write a shader once in typed TypeScript: GLSL for WebGL2, WGSL for WebGPU and a CPU twin in plain JavaScript that gives the same answers. Standalone |
 | [`henka`](./tooling/henka) | Tests for your tests: mutation testing that breaks your code one small change at a time and checks a test fails. `npx henka` for Vitest projects, adapters for any runner. Standalone; `keiko mutate` uses it |
 | [`create-debuff`](./tooling/create-debuff) | `npm create debuff` scaffolder |
 | [`@debuffjp/mcp`](./tooling/mcp) | MCP server: agents inspect, build, test and play your game |

@@ -50,6 +50,9 @@
       "path": "tooling/keiko"
     },
     {
+      "path": "tooling/lockstep"
+    },
+    {
       "path": "tooling/cli"
     },
     {

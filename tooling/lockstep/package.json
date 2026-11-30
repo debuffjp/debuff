@@ -1,0 +1,73 @@
+{
+  "name": "@debuffjp/lockstep",
+  "version": "0.0.0",
+  "description": "Write a shader once in typed TypeScript; get GLSL ES 3.00, WGSL and a fast CPU twin in plain JavaScript that matches the GPU",
+  "keywords": [
+    "shader",
+    "glsl",
+    "wgsl",
+    "webgl2",
+    "webgpu",
+    "typescript",
+    "compiler",
+    "gpgpu",
+    "simulation",
+    "testing",
+    "gamedev",
+    "debuff"
+  ],
+  "license": "MIT",
+  "funding": "https://github.com/sponsors/debuffjp",
+  "homepage": "https://debuff.jp/lockstep/",
+  "bugs": "https://github.com/debuffjp/debuff/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/debuffjp/debuff.git",
+    "directory": "tooling/lockstep"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./verify": {
+      "types": "./dist/verify.d.ts",
+      "default": "./dist/verify.js"
+    },
+    "./gpu": {
+      "types": "./types/gpu.d.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "types",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "test:gpu": "node scripts/test-gpu.mjs",
+    "fuzz": "node fuzz/run.mts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "playwright-core": "^1.65.0"
+  },
+  "peerDependencies": {
+    "playwright-core": ">=1.50"
+  },
+  "peerDependenciesMeta": {
+    "playwright-core": {
+      "optional": true
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
