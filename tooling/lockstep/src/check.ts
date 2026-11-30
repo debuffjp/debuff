@@ -88,7 +88,7 @@ const ALIASES: Record<string, string> = {
 
 // GLSL and WGSL builtins lockstep doesn't have yet, so the suggestion doesn't offer a near-miss name instead.
 const MISSING = new Set(
-  "sinh cosh asinh acosh atanh fma ldexp frexp modf reflect refract faceforward determinant transpose inverse degrees radians isnan isinf select texture textureSize texelFetch dpdx dpdy fwidth dFdx dFdy".split(
+  "sinh cosh asinh acosh atanh fma ldexp frexp modf reflect refract faceforward determinant transpose inverse degrees radians isnan isinf select texture textureSize texelFetch textureLoad textureDimensions textureSampleLevel inversesqrt dpdx dpdy fwidth dFdx dFdy".split(
     " ",
   ),
 );
@@ -163,6 +163,9 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
   const uniforms: { name: string; t: T }[] = [];
   const declare = (name: string, at: number) => {
     if (RESERVED.has(name)) fail(`'${name}' is reserved in GLSL or WGSL; rename it`, at);
+    // GLSL can't redeclare a builtin function's name.
+    if (BUILTINS.includes(name)) fail(`'${name}' is a builtin; rename it`, at);
+    if (MISSING.has(name)) fail(`'${name}' is a GLSL or WGSL builtin; rename it`, at);
     if (top.vars.has(name) || fnItems.has(name) || externs.has(name)) fail(`'${name}' is declared twice`, at);
   };
 
