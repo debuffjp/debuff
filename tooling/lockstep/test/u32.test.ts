@@ -117,3 +117,18 @@ test("a u32 constant shifted right by a run-time amount shifts in zeros in GLSL"
 test("any constant shifted in GLSL gets the uint operand, conversions included", () => {
   assert.match(compile("export function f(n: u32): u32 { return vec2u(vec2i(-9, 1)).x >> n; }").glsl, /& 0u\)/);
 });
+
+test("an untyped local holding only integer literals is i32, as in WGSL", () => {
+  const src = `export function f(a: i32, b: i32): i32 {
+  let n = 0;
+  const lead = a > b ? 1 : 2;
+  n += lead * 2;
+  return n;
+}`;
+  assert.equal(run(src, "f", 3, 1), 2);
+  assert.match(compile(src).wgsl, /var n: i32 = 0;|var n = 0i;|var n: i32/);
+});
+
+test("an untyped integer local used as a float says how to fix it", () => {
+  throws("export function f(x: f32): f32 { let s = 0; s += x; return s; }", /0\.0/);
+});

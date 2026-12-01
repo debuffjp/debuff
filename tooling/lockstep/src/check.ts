@@ -389,6 +389,15 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
     }
     return undefined;
   };
+  /** Locals that became i32 only because they start as an integer literal, by id, for error hints. */
+  const fromLiteral = new Map<number, string>();
+  const hint = (...es: Expr[]) => {
+    for (const e of es) {
+      const name = e.k === "id" && e.sym?.kind === "local" ? fromLiteral.get(e.sym.id) : undefined;
+      if (name) return `. '${name}' is i32 because it starts as an integer literal: give it a '.0' or a type, let ${name} = 0.0;`;
+    }
+    return "";
+  };
   const settle = (e: Expr, def: "f32" | "i32") => {
     // Literals joined by bit operators can only be integers.
     const bits = hasBits(e);
@@ -420,7 +429,7 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
       if ((a.t as T).k === "v") shape = a.t;
     }
     const kinds = new Set(args.map((a) => comp(a.t as T)).filter((k) => k !== "abs"));
-    if (kinds.size > 1) fail(`can't mix ${[...kinds].join(" and ")} here; convert with f32(), i32() or u32()`, at);
+    if (kinds.size > 1) fail(`can't mix ${[...kinds].join(" and ")} here; convert with f32(), i32() or u32()${hint(...args)}`, at);
     const kind = floatOnly ? "f32" : ((kinds.values().next().value as "f32" | "i32" | "u32" | undefined) ?? "f32");
     if (floatOnly && (kinds.has("i32") || kinds.has("u32"))) fail("this needs f32; convert with f32()", at);
     if (!floatOnly && kinds.size === 0 && !shape) return ABS;
@@ -568,7 +577,7 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
           if (comp(tb) === "abs") coerce(e.b, comp(ta) as "f32");
           const ka = comp(e.a.t as T);
           const kb = comp(e.b.t as T);
-          if (ka !== kb) fail(`can't mix ${ka} and ${kb} in '${e.op}'; convert with f32(), i32() or u32()`, e.at);
+          if (ka !== kb) fail(`can't mix ${ka} and ${kb} in '${e.op}'; convert with f32(), i32() or u32()${hint(e.a, e.b)}`, e.at);
           const va = e.a.t as T;
           const vb = e.b.t as T;
           if (va.k === "v" && vb.k === "v" && va.n !== vb.n) fail(`vector sizes differ: ${show(va)} and ${show(vb)}`, e.at);
@@ -785,7 +794,6 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
     };
 
     let loops = 0;
-    let counter = false;
     const st = (x: Stmt, s: Scope) => {
       switch (x.k) {
         case "var": {
@@ -799,7 +807,10 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
               exAs(x.init, t, s, `'${x.name}'`);
             } else {
               ex(x.init, s);
-              t = settle(x.init, counter ? "i32" : "f32");
+              // An integer literal makes an i32, as WGSL's 'let' does.
+              const literal = comp(x.init.t as T) === "abs";
+              t = settle(x.init, "i32");
+              if (literal && t.k === "s") fromLiteral.set(nextId, x.name);
             }
           } else {
             if (!x.type) fail(`'${x.name}' needs a type or a value: let ${x.name} = 0.0; or let ${x.name}: f32;`, x.at);
@@ -832,7 +843,7 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
           numeric(x.target, `'${x.op}'`);
           if ((x.value.t as T).k === "s") coerce(x.value, comp(tt) as "f32");
           else expect(x.value, tt, `'${x.op}'`);
-          if (comp(x.value.t as T) !== comp(tt)) fail(`can't mix ${comp(tt)} and ${comp(x.value.t as T)}`, x.at);
+          if (comp(x.value.t as T) !== comp(tt)) fail(`can't mix ${comp(tt)} and ${comp(x.value.t as T)}${hint(x.target, x.value)}`, x.at);
           return;
         }
         case "inc":
@@ -848,12 +859,7 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
           return;
         case "for": {
           const inner = new Scope(s);
-          if (x.init) {
-            // A loop counter written `let i = 0` is an i32, as in WGSL.
-            counter = true;
-            st(x.init, inner);
-            counter = false;
-          }
+          if (x.init) st(x.init, inner);
           if (x.c) {
             ex(x.c, inner);
             expect(x.c, BOOL, "loop condition");
