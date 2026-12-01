@@ -17,6 +17,8 @@ interface Dialect {
   call(name: string, args: string[], e: Extract<Expr, { k: "call" }>): string;
   tern(c: string, a: string, b: string): string;
   rem(a: string, b: string, t: T): string;
+  /** A shift's amount, already a u32: GLSL leaves 32 and up undefined, so it is masked to the low five bits. */
+  shift(b: string): string;
   decl(kind: "let" | "const", name: string, t: T, init: string): string;
   forInit(name: string, t: T, init: string): string;
   fn(f: FnInfo, params: string): string;
@@ -28,16 +30,22 @@ const GLSL_FNS: Record<string, string> = { inverseSqrt: "inversesqrt", atan2: "a
 
 const glsl: Dialect = {
   type(t) {
-    if (t.k === "s") return t.s === "f32" ? "float" : t.s === "i32" ? "int" : "bool";
-    if (t.k === "v") return `${t.s === "i32" ? "i" : t.s === "bool" ? "b" : ""}vec${t.n}`;
+    if (t.k === "s") return t.s === "f32" ? "float" : t.s === "i32" ? "int" : t.s === "u32" ? "uint" : "bool";
+    if (t.k === "v") return `${t.s === "i32" ? "i" : t.s === "u32" ? "u" : t.s === "bool" ? "b" : ""}vec${t.n}`;
     if (t.k === "a") return glsl.type(t.of);
     if (t.k === "st") return t.name;
     return "void";
   },
-  num: (v, t) => (comp(t) === "f32" ? float(v) : String(v)),
+  num: (v, t) => (comp(t) === "f32" ? float(v) : comp(t) === "u32" ? `${v}u` : String(v)),
   ctor: (t, args) => `${glsl.type(t)}(${args.join(", ")})`,
   call(name, args, e) {
     if (name === "saturate") return `clamp(${args[0]}, 0.0, 1.0)`;
+    // ANGLE's Direct3D 11 backend computes fract() of a large float imprecisely (fract(3e9 + 0.04) gives 0.04, not
+    // 0); GLSL defines it as x - floor(x), which is exact there.
+    if (name === "fract") return `(${args[0]} - floor(${args[0]}))`;
+    // abs() of the most negative int is itself in WGSL and JavaScript; GLSL leaves it open and ANGLE's Direct3D 11
+    // backend gives a value that clamp() then misreads. Negation wraps everywhere, so max(x, -x) agrees.
+    if (name === "abs" && comp(e.t as T) === "i32") return `max(${args[0]}, -${args[0]})`;
     // ANGLE's D3D11 backend prints float sign() as HLSL sign(), which returns an int. Passed to one of ANGLE's own
     // vecN constructors, the int can pick a bvecN overload (present when the shader converts a bool vector), so
     // sign(-2.0) becomes true, then 1.0. Comparisons give the same values on every backend.
@@ -53,7 +61,9 @@ const glsl: Dialect = {
   tern: (c, a, b) => `(${c} ? ${a} : ${b})`,
   // Truncated remainder, as JavaScript's `%` (GLSL's mod() floors). GLSL ES leaves int `%` undefined when an operand
   // is negative (ANGLE folds -4 % 7 to 0), so ints use division, which truncates.
-  rem: (a, b, t) => (comp(t) === "f32" ? `(${a} - ${b} * trunc(${a} / ${b}))` : `(${a} - ${b} * (${a} / ${b}))`),
+  rem: (a, b, t) =>
+    comp(t) === "f32" ? `(${a} - ${b} * trunc(${a} / ${b}))` : comp(t) === "u32" ? `(${a} % ${b})` : `(${a} - ${b} * (${a} / ${b}))`,
+  shift: (b) => `(${b} & 31u)`,
   decl: (_kind, name, t, init) => `${glsl.type(t)} ${name} = ${init};`,
   forInit: (name, t, init) => `${glsl.type(t)} ${name} = ${init}`,
   fn: (f, params) => `${glsl.type(f.ret)} ${f.name}(${params})`,
@@ -81,22 +91,25 @@ const WGSL_COMPARE: Record<string, string> = {
 const wgsl: Dialect = {
   type(t) {
     if (t.k === "s") return t.s === "abs" ? "i32" : t.s;
-    if (t.k === "v") return t.s === "bool" ? `vec${t.n}<bool>` : `vec${t.n}${t.s === "f32" ? "f" : "i"}`;
+    if (t.k === "v") return t.s === "bool" ? `vec${t.n}<bool>` : `vec${t.n}${t.s[0]}`;
     if (t.k === "a") return `array<${wgsl.type(t.of)}, ${t.len}>`;
     if (t.k === "st") return t.name;
     return "";
   },
-  num: (v, t) => (comp(t) === "f32" ? float(v) : comp(t) === "i32" ? `${v}i` : String(v)),
+  num: (v, t) => (comp(t) === "f32" ? float(v) : comp(t) === "i32" ? `${v}i` : comp(t) === "u32" ? `${v}u` : String(v)),
   ctor: (t, args) => `${wgsl.type(t)}(${args.join(", ")})`,
   call(name, args) {
     const op = WGSL_COMPARE[name];
     if (op) return `(${args[0]} ${op} ${args[1]})`;
     if (name === "not") return `(!${args[0]})`;
+    // fract() of a large float is imprecise on some GPUs; WGSL defines it as x - floor(x), which is exact.
+    if (name === "fract") return `(${args[0]} - floor(${args[0]}))`;
     if (name === "mod") return `(${args[0]} - ${args[1]} * floor(${args[0]} / ${args[1]}))`;
     return `${name}(${args.join(", ")})`;
   },
   tern: (c, a, b) => `select(${b}, ${a}, ${c})`,
   rem: (a, b) => `(${a} % ${b})`,
+  shift: (b) => b,
   decl: (kind, name, t, init) => `${kind === "const" ? "let" : "var"} ${name}: ${wgsl.type(t)} = ${init};`,
   forInit: (name, t, init) => `var ${name}: ${wgsl.type(t)} = ${init}`,
   fn: (f, params) => `fn ${f.name}(${params})${f.ret.k === "void" ? "" : ` -> ${wgsl.type(f.ret)}`}`,
@@ -113,9 +126,18 @@ const wgsl: Dialect = {
   },
 };
 
+/** Whether `e` is known when the shader compiles, so a compiler may fold it into a literal. */
+const constant = (e: Expr): boolean =>
+  e.k === "num" ||
+  (e.k === "id" && e.sym?.kind === "const") ||
+  (e.k === "call" && /^(f32|i32|u32|vec[234][fiu])$/.test(e.name) && e.args.every(constant)) ||
+  (e.k === "mem" && constant(e.e)) ||
+  (e.k === "un" && constant(e.e)) ||
+  (e.k === "bin" && constant(e.a) && constant(e.b));
+
 function literal(d: Dialect, t: T, v: number[]): string {
   if (t.k === "s") return t.s === "bool" ? String(v[0] === 1) : d.num(v[0] as number, t);
-  const s = (t as { s: "f32" | "i32" | "bool" }).s;
+  const s = (t as { s: "f32" | "i32" | "u32" | "bool" }).s;
   return d.ctor(
     t,
     v.map((x) => (s === "bool" ? String(x === 1) : d.num(x, { k: "s", s }))),
@@ -191,6 +213,15 @@ function emit(
         return `(${e.op}${ex(e.e)})`;
       case "bin":
         if (e.op === "%") return d.rem(ex(e.a), ex(e.b), t);
+        if (e.op === "<<" || e.op === ">>") {
+          const a = ex(e.a);
+          const s = d.shift(ex(e.b));
+          // ANGLE's Direct3D 11 backend prints uint constants without their 'u', so HLSL types a shifted constant
+          // as an int: >> copies the sign bit in and the int carries into %, / and the rest. Or-ing in a run-time
+          // zero of type uint keeps the value and makes HLSL see a uint.
+          if (!isWgsl && comp(t) === "u32" && constant(e.a)) return `((${a} | (${s} & 0u)) ${e.op} ${s})`;
+          return `(${a} ${e.op} ${s})`;
+        }
         return `(${ex(e.a)} ${e.op} ${ex(e.b)})`;
       case "tern":
         return d.tern(ex(e.c), ex(e.a), ex(e.b));
@@ -207,7 +238,7 @@ function emit(
         );
       case "call": {
         const args = e.args.map(ex);
-        if (/^(f32|i32|bool|vec[234][fib])$/.test(e.name)) {
+        if (/^(f32|i32|u32|bool|vec[234][fiub])$/.test(e.name)) {
           if (t.k === "v" && args.length === 0) return zero(t);
           return d.ctor(t, args);
         }
@@ -235,9 +266,11 @@ function emit(
         out.push(pad + d.decl(x.kind, name, x.vt as T, x.init ? ex(x.init) : zero(x.vt as T)));
         return;
       }
-      case "assign":
-        out.push(`${pad}${ex(x.target)} ${x.op} ${ex(x.value)};`);
+      case "assign": {
+        const v = ex(x.value);
+        out.push(`${pad}${ex(x.target)} ${x.op} ${x.op === "<<=" || x.op === ">>=" ? d.shift(v) : v};`);
         return;
+      }
       case "inc":
         out.push(`${pad}${ex(x.target)}${x.op};`);
         return;

@@ -3,6 +3,7 @@
 // complaining about vector arithmetic and swizzles, by treating every vector as a number with components.
 type f32 = number;
 type i32 = number;
+type u32 = number;
 type bool = boolean;
 type vec2f = number;
 type vec3f = number;
@@ -10,6 +11,9 @@ type vec4f = number;
 type vec2i = number;
 type vec3i = number;
 type vec4i = number;
+type vec2u = number;
+type vec3u = number;
+type vec4u = number;
 
 interface Number {
   // One component can be assigned (v.x = 1.0); a swizzle of several can't, as lockstep rejects that.
@@ -38,8 +42,12 @@ declare function vec4f(...parts: number[]): vec4f;
 declare function vec2i(...parts: number[]): vec2i;
 declare function vec3i(...parts: number[]): vec3i;
 declare function vec4i(...parts: number[]): vec4i;
+declare function vec2u(...parts: number[]): vec2u;
+declare function vec3u(...parts: number[]): vec3u;
+declare function vec4u(...parts: number[]): vec4u;
 declare function f32(x: number | boolean): f32;
 declare function i32(x: number | boolean): i32;
+declare function u32(x: number | boolean): u32;
 declare function exp(x: number): number;
 declare function exp2(x: number): number;
 declare function log(x: number): number;

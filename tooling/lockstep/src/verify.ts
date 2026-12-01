@@ -259,6 +259,7 @@ async function runOnGpu(a: PageArg): Promise<Record<string, number[] | string>> 
   const { W, H } = a;
   const res: Record<string, number[] | string> = {};
   const isInt = (t: string) => t === "i32" || t.endsWith("i");
+  const isUint = (t: string) => t === "u32" || t.endsWith("u");
   // WebGPU usage flags by value: TypeScript's DOM types have the WebGPU interfaces but not these constants.
   const BUFFER = { MAP_READ: 0x1, COPY_DST: 0x8, UNIFORM: 0x40 };
   const TEXTURE = { COPY_SRC: 0x1, COPY_DST: 0x2, TEXTURE_BINDING: 0x4, RENDER_ATTACHMENT: 0x10 };
@@ -305,7 +306,9 @@ async function runOnGpu(a: PageArg): Promise<Record<string, number[] | string>> 
         const set = (
           isInt(u.type)
             ? ["uniform1iv", "uniform2iv", "uniform3iv", "uniform4iv"]
-            : ["uniform1fv", "uniform2fv", "uniform3fv", "uniform4fv"]
+            : isUint(u.type)
+              ? ["uniform1uiv", "uniform2uiv", "uniform3uiv", "uniform4uiv"]
+              : ["uniform1fv", "uniform2fv", "uniform3fv", "uniform4fv"]
         )[u.components - 1] as "uniform1fv";
         gl[set](loc, u.value);
       }
@@ -348,6 +351,7 @@ async function runOnGpu(a: PageArg): Promise<Record<string, number[] | string>> 
         for (const u of a.uniforms) {
           for (const [k, v] of u.value.entries()) {
             if (isInt(u.type)) bytes.setInt32(u.offset + k * 4, v, true);
+            else if (isUint(u.type)) bytes.setUint32(u.offset + k * 4, v, true);
             else bytes.setFloat32(u.offset + k * 4, v, true);
           }
         }

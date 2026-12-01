@@ -45,7 +45,7 @@ const cases: [name: string, src: string, message: RegExp][] = [
   ["function without body", "export function f(a: f32): f32 ^;", /expected '\{'/],
   ["junk at top level", "^return 1.0;", /expected a function, const or declare, found 'return'/],
   // Types and declarations
-  ["unknown type", "declare const k: ^float;", /unknown type 'float' \(use f32, i32, bool or vec2f\.\.vec4i\)/],
+  ["unknown type", "declare const k: ^float;", /unknown type 'float' \(use f32, i32, u32, bool or vec2f\.\.vec4u\)/],
   ["array of structs", "interface C { a: f32; }\ndeclare const cs: ^C[];", /arrays of structs/],
   [
     "array needs length",
@@ -72,7 +72,7 @@ const cases: [name: string, src: string, message: RegExp][] = [
   ["number as bool", F("return !^1 ? 1.0 : 0.0;"), /expected a bool, found a number: compare it/],
   ["wrong return type", F("return ^v;"), /return: expected f32, found vec3f/],
   ["bool arithmetic", F("return (a ^> 0.0) + 1.0;"), /'\+' needs a number or vector, found bool/],
-  ["f32 and i32", F("return a ^+ P.x;"), /can't mix f32 and i32 in '\+'; convert with f32\(\) or i32\(\)/],
+  ["f32 and i32", F("return a ^+ P.x;"), /can't mix f32 and i32 in '\+'; convert with f32\(\), i32\(\) or u32\(\)/],
   ["vector sizes", F("const q = v ^+ vec2f(1.0); return a;"), /vector sizes differ: vec3f and vec2f/],
   ["array literal in a function", F("const w = ^[1.0, 2.0]; return a;"), /only allowed in module constants: move it to the top level/],
   ["untyped object", F("const o = ^{ x: a }; return a;"), /an object here has no known type/],

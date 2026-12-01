@@ -223,7 +223,7 @@ class Gen {
         let v = this.ex(x.value);
         const tt = x.target.t as T;
         if (x.op !== "=") {
-          const op = x.op.slice(0, 1);
+          const op = x.op.slice(0, -1);
           const cur = target;
           const b = v.length === 1 ? Array(cur.length).fill(v[0]) : v;
           v = cur.map((c, k) => this.r(this.arith(op, c, b[k] as string, tt), tt));
@@ -237,7 +237,8 @@ class Gen {
       }
       case "inc": {
         const [n] = this.place(x.target);
-        this.push(`${n}${x.op};`);
+        if (comp(x.target.t as T) === "u32") this.push(`${n} = (${n} ${x.op[0]} 1) >>> 0;`);
+        else this.push(`${n}${x.op};`);
         return;
       }
       case "if": {
@@ -317,8 +318,14 @@ class Gen {
   }
 
   private arith(op: string, a: string, b: string, t: T): string {
+    if (comp(t) === "u32") {
+      if (op === "/") return `((${a} / ${b}) >>> 0)`;
+      if (op === "*") return `(Math.imul(${a}, ${b}) >>> 0)`;
+      if (op === ">>") return `(${a} >>> ${b})`;
+      return `((${a} ${op} ${b}) >>> 0)`;
+    }
     if (comp(t) === "i32") {
-      if (op === "/") return `Math.trunc(${a} / ${b})`;
+      if (op === "/") return `(Math.trunc(${a} / ${b}) | 0)`;
       if (op === "*") return `Math.imul(${a}, ${b})`;
       return `((${a} ${op} ${b}) | 0)`;
     }
@@ -348,6 +355,7 @@ class Gen {
       case "un": {
         const v = this.ex(e.e);
         if (e.op === "!") return [`(!${v[0]})`];
+        if (e.op === "~") return this.bind(v.map((c) => (comp(t) === "u32" ? `(~${c} >>> 0)` : `(~${c})`)));
         return this.bind(v.map((c) => (comp(t) === "i32" ? `(-(${c}) | 0)` : `(-(${c}))`)));
       }
       case "bin": {
@@ -405,6 +413,14 @@ class Gen {
     }
   }
 
+  /** A number converted between f32, i32 and u32. Between the integers the bits stay as they are. */
+  private int(x: string, from: string, to: string, t: T): string {
+    if (to === "f32") return this.r(x, t);
+    if (from === to) return x;
+    const whole = from === "f32" ? `Math.trunc(${x})` : x;
+    return to === "u32" ? `(${whole} >>> 0)` : from === "u32" ? `(${x} | 0)` : whole;
+  }
+
   private branch(e: Expr, res: string[]) {
     const pad = this.pad;
     this.pad += "  ";
@@ -460,13 +476,12 @@ class Gen {
       this.bind(
         Array.from({ length: w }, (_, k) => this.r(f(...args.map((v) => (v.length === 1 ? (v[0] as string) : (v[k] as string)))), t)),
       );
-    if (/^vec[234][fib]$/.test(name)) {
+    if (/^vec[234][fiub]$/.test(name)) {
       const parts = args.flat();
       const from = comp(e.args[0]?.t ?? t);
       const to = comp(t);
       if (from !== to && parts.length === w) {
-        const conv = (x: string) =>
-          to === "bool" ? `(${x} !== 0)` : from === "bool" ? `(${x} ? 1 : 0)` : to === "i32" ? `Math.trunc(${x})` : this.r(x, t);
+        const conv = (x: string) => (to === "bool" ? `(${x} !== 0)` : from === "bool" ? `(${x} ? 1 : 0)` : this.int(x, from, to, t));
         return this.bind(parts.map(conv));
       }
       if (parts.length === 0) return Array(w).fill(to === "bool" ? "false" : "0");
@@ -478,7 +493,10 @@ class Gen {
       case "f32":
         return comp(a0) === "bool" ? this.bind([`(${args[0]?.[0]} ? 1 : 0)`]) : [this.r(args[0]?.[0] as string, t)];
       case "i32":
-        return comp(a0) === "bool" ? this.bind([`(${args[0]?.[0]} ? 1 : 0)`]) : this.bind([`Math.trunc(${args[0]?.[0]})`]);
+      case "u32":
+        return comp(a0) === "bool"
+          ? this.bind([`(${args[0]?.[0]} ? 1 : 0)`])
+          : this.bind([this.int(args[0]?.[0] as string, comp(a0), name, t)]);
       case "bool":
         return this.bind([`(${args[0]?.[0]} !== 0)`]);
       case "exp":
@@ -494,10 +512,12 @@ class Gen {
       case "floor":
       case "ceil":
       case "trunc":
-      case "abs":
       case "sign":
       case "log2":
         return each((x) => `Math.${name}(${x})`);
+      case "abs":
+        // abs() of the most negative i32 is itself on the GPU.
+        return each((x) => (comp(t) === "i32" ? `(Math.abs(${x}) | 0)` : `Math.abs(${x})`));
       case "round":
         return each((x) => `Math.round(${x})`);
       case "exp2":

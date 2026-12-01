@@ -46,6 +46,12 @@ interface Tok {
 }
 
 const PUNCT = [
+  ">>>=",
+  ">>>",
+  "<<=",
+  ">>=",
+  "<<",
+  ">>",
   "===",
   "!==",
   "==",
@@ -61,6 +67,9 @@ const PUNCT = [
   "*=",
   "/=",
   "%=",
+  "&=",
+  "|=",
+  "^=",
   "=>",
   ..."+-*/%<>=!?:;,.(){}[]&|^~@",
 ];
@@ -180,24 +189,31 @@ export type Item =
   | { k: "const"; name: string; type?: TypeRef | undefined; init: Expr; at: number }
   | { k: "struct"; name: string; fields: Param[]; at: number };
 
+// JavaScript's precedence: bitwise operators bind looser than comparisons, shifts tighter.
 const BIN: Record<string, number> = {
   "||": 1,
   "&&": 2,
-  "==": 3,
-  "!=": 3,
-  "===": 3,
-  "!==": 3,
-  "<": 4,
-  ">": 4,
-  "<=": 4,
-  ">=": 4,
-  "+": 5,
-  "-": 5,
-  "*": 6,
-  "/": 6,
-  "%": 6,
+  "|": 3,
+  "^": 4,
+  "&": 5,
+  "==": 6,
+  "!=": 6,
+  "===": 6,
+  "!==": 6,
+  "<": 7,
+  ">": 7,
+  "<=": 7,
+  ">=": 7,
+  "<<": 8,
+  ">>": 8,
+  ">>>": 8,
+  "+": 9,
+  "-": 9,
+  "*": 10,
+  "/": 10,
+  "%": 10,
 };
-const ASSIGN = new Set(["=", "+=", "-=", "*=", "/=", "%="]);
+const ASSIGN = new Set(["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>="]);
 
 export function parse(src: string): Item[] {
   const toks = lex(src);
@@ -330,7 +346,7 @@ export function parse(src: string): Item[] {
   }
   function unary(): Expr {
     const t = peek();
-    if (t.k === "p" && (t.v === "-" || t.v === "!" || t.v === "+")) {
+    if (t.k === "p" && (t.v === "-" || t.v === "!" || t.v === "+" || t.v === "~")) {
       next();
       const e = unary();
       if (t.v === "+") return e;
@@ -346,6 +362,7 @@ export function parse(src: string): Item[] {
       if (t.k === "p" && t.v === "*" && is("*", 1) && peek(1).at === t.at + 1) fail("'**' isn't supported: write pow(a, b)");
       const prec = t.k === "p" ? BIN[t.v] : undefined;
       if (prec === undefined || prec < min) return a;
+      if (t.v === ">>>") fail("'>>>' isn't supported: make the value a u32, whose >> shifts in zeros");
       next();
       const b = binary(prec + 1);
       a = { k: "bin", op: t.v === "===" ? "==" : t.v === "!==" ? "!=" : t.v, a, b, at: t.at };
@@ -377,6 +394,7 @@ export function parse(src: string): Item[] {
     const e = expr();
     const t = peek();
     if (t.k === "p" && ASSIGN.has(t.v)) {
+      if (t.v === ">>>=") fail("'>>>=' isn't supported: make the value a u32, whose >>= shifts in zeros");
       next();
       return { k: "assign", target: e, op: t.v, value: expr(), at };
     }

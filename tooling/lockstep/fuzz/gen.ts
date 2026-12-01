@@ -3,7 +3,7 @@
 // WGSL and JavaScript define it (no division by zero, no sqrt of a negative, no out-of-range i32()), so any
 // difference left is lockstep's.
 
-export type Ty = "f" | "i" | "b" | "v";
+export type Ty = "f" | "i" | "u" | "b" | "v";
 
 /** A program as a tree, so a failing one can be shrunk. */
 export type Node = { ty: Ty; text: string } | { ty: Ty; op: string; args: Node[] };
@@ -57,6 +57,7 @@ const OPS: Record<Ty, [string, Ty[]][]> = {
     ["dot($0, $1)", ["v", "v"]],
     ["distance($0, $1)", ["v", "v"]],
     ["f32($0)", ["i"]],
+    ["f32($0)", ["u"]],
     ["($0 ? $1 : $2)", ["b", "f", "f"]],
     ["$0.x", ["v"]],
     ["$0.y", ["v"]],
@@ -76,6 +77,39 @@ const OPS: Record<Ty, [string, Ty[]][]> = {
     ["i32(clamp($0, -100000.0, 100000.0))", ["f"]],
     ["($0 ? $1 : $2)", ["b", "i", "i"]],
     ["vec2i($0).x", ["v"]],
+    ["i32($0 ^ ub)", ["u"]],
+    ["($0 & $1)", ["i", "i"]],
+    ["($0 | $1)", ["i", "i"]],
+    ["($0 ^ $1)", ["i", "i"]],
+    ["(~$0)", ["i"]],
+    ["($0 << ($1 + ia))", ["i", "i"]],
+    ["($0 >> ($1 - ib))", ["i", "i"]],
+    ["($0 >> 3)", ["i"]],
+  ],
+  u: [
+    ["($0 + $1)", ["u", "u"]],
+    ["($0 - $1)", ["u", "u"]],
+    ["($0 * $1)", ["u", "u"]],
+    ["($0 / max($1, 1))", ["u", "u"]],
+    ["($0 % max($1, 1))", ["u", "u"]],
+    ["($0 & $1)", ["u", "u"]],
+    ["($0 | $1)", ["u", "u"]],
+    ["($0 ^ $1)", ["u", "u"]],
+    ["(~$0)", ["u"]],
+    ["($0 << ($1 * ib))", ["u", "i"]],
+    ["($0 >> ($1 + ia))", ["u", "i"]],
+    ["($0 >> ($1 + ub))", ["u", "u"]],
+    ["($0 << 7)", ["u"]],
+    ["($0 * 747796405 + 2891336453)", ["u"]],
+    ["u32($0 ^ ia)", ["i"]],
+    ["u32(clamp($0, 0.0, 100000.0))", ["f"]],
+    ["min($0, $1)", ["u", "u"]],
+    ["max($0, $1)", ["u", "u"]],
+    ["clamp($0, 5, 4000000000)", ["u"]],
+    ["($0 ? $1 : $2)", ["b", "u", "u"]],
+    ["vec2u($0, $1).y", ["u", "u"]],
+    ["vec2u(vec2i($0, $1)).x", ["i", "i"]],
+    ["(vec2u($0, $1) >> vec2u(3, 30)).y", ["u", "u"]],
   ],
   b: [
     ["($0 < $1)", ["f", "f"]],
@@ -83,6 +117,9 @@ const OPS: Record<Ty, [string, Ty[]][]> = {
     ["($0 == $1)", ["i", "i"]],
     ["($0 != $1)", ["i", "i"]],
     ["($0 <= $1)", ["i", "i"]],
+    ["($0 < $1)", ["u", "u"]],
+    ["($0 == $1)", ["u", "u"]],
+    ["(($0 & 1) == 0)", ["u"]],
     ["($0 && $1)", ["b", "b"]],
     ["($0 || $1)", ["b", "b"]],
     ["(!$0)", ["b"]],
@@ -107,6 +144,7 @@ const paren = (s: string) => (s.startsWith("-") ? `(${s})` : s);
 const LEAVES: Record<Ty, (r: () => number) => string> = {
   f: (r) => ["fa", "fb", "fc", paren((Math.round((r() * 8 - 4) * 100) / 100).toFixed(2))][Math.floor(r() * 4)] as string,
   i: (r) => ["ia", "ib", paren(String(Math.floor(r() * 19) - 9))][Math.floor(r() * 3)] as string,
+  u: (r) => ["ua", "ub", "ub", `(ub ^ ${Math.floor(r() * 4294967296)})`, String(Math.floor(r() * 40))][Math.floor(r() * 5)] as string,
   b: (r) => ["(fa < fb)", "(ia > ib)", "true"][Math.floor(r() * 3)] as string,
   v: (r) => ["va", "vec2f(fb, fc)"][Math.floor(r() * 2)] as string,
 };
@@ -123,12 +161,12 @@ export function text(n: Node): string {
   return n.op.replace(/\$(\d)/g, (_, k) => text(n.args[Number(k)] as Node));
 }
 
-/** The four results of a program: two floats and two integers (output exactly, as integers below 2^16). */
+/** The four results of a program: two floats, an i32 and a u32 (the integers output exactly, as their low 16 bits). */
 export type Program = [Node, Node, Node, Node];
 
 export function program(seed: number, depth = 4): Program {
   const r = rng(seed);
-  return [gen(r, "f", depth), gen(r, "f", depth), gen(r, "i", depth), gen(r, "i", depth)];
+  return [gen(r, "f", depth), gen(r, "f", depth), gen(r, "i", depth), gen(r, "u", depth)];
 }
 
 /** Several programs in one module: program k runs on rows 8k to 8k + 7, each seeing P with y from 0 to 7. */
@@ -152,10 +190,12 @@ export function source(p: Program): string {
   const ia = P.x - 7;
   const ib = P.y * 3 - 11;
   const va = vec2f(fa, fb);
+  const ua = u32(P.x) * 2654435761 + u32(P.y);
+  const ub = u32(P.x * 977 - P.y * 131);
   const r0 = ${text(p[0])};
   const r1 = ${text(p[1])};
-  const r2 = ${text(p[2])};
-  const r3 = ${text(p[3])};
+  const r2: i32 = ${text(p[2])};
+  const r3: u32 = ${text(p[3])};
   return vec4f(r0, r1, f32(r2 % 65536), f32(r3 % 65536));
 }`;
 }
@@ -172,7 +212,7 @@ export function* shrinks(p: Program): Generator<Program> {
 }
 function* shrinkNode(n: Node): Generator<Node> {
   if ("text" in n) return;
-  yield leaf(n.ty, { f: "fa", i: "ia", b: "true", v: "va" }[n.ty]);
+  yield leaf(n.ty, { f: "fa", i: "ia", u: "ua", b: "true", v: "va" }[n.ty]);
   for (const a of n.args) if (a.ty === n.ty) yield a;
   for (let i = 0; i < n.args.length; i++) {
     for (const s of shrinkNode(n.args[i] as Node)) {

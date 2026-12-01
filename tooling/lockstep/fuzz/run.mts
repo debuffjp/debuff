@@ -47,7 +47,7 @@ async function checkAll(ps: Program[], browser: Browser): Promise<(string | unde
       const y = Math.floor((i >> 2) / W);
       const n = Math.floor(y / H);
       // An integer made from a float (i32(x), vec2i(v)) can land one apart when x sits on a whole number.
-      const slack = k >= 2 && /i32\(clamp|vec2i\((?!i)/.test(text((ps[n] as Program)[k] as Program[number])) ? 1 : 0;
+      const slack = k >= 2 && /[iu]32\(clamp|vec2i\((?!i)/.test(text((ps[n] as Program)[k] as Program[number])) ? 1 : 0;
       const bad = k >= 2 ? Math.abs(g - c) > slack : !(Math.abs(g - c) <= REL * (1 + Math.abs(c)) || (Number.isNaN(g) && Number.isNaN(c)));
       if (bad && !out[n]) out[n] = `${t}: r${k} at (${(i >> 2) % W}, ${y % H}): gpu ${g}, cpu ${c}`;
     }

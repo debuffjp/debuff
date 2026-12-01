@@ -1,10 +1,10 @@
 // Runs four expressions over the fuzz inputs on every target and prints the cells where WebGL2 differs:
-// node fuzz/probe.mts "<r0>" "<r1>" "<r2>" "<r3>"  (r0, r1 f32; r2, r3 i32)
+// node fuzz/probe.mts "<r0>" "<r1>" "<r2>" "<r3>"  (r0, r1 f32; r2 i32; r3 u32)
 import { verify } from "../src/verify.ts";
 import { source } from "./gen.ts";
 
 const [a, b, c, d] = process.argv.slice(2) as [string, string, string, string];
-const src = source([a, b, c, d].map((text, k) => ({ ty: k < 2 ? "f" : "i", text })) as never);
+const src = source([a, b, c, d].map((text, k) => ({ ty: k < 2 ? "f" : k === 2 ? "i" : "u", text })) as never);
 const r = await verify({ source: src, entry: "fz", width: 16, height: 8, tolerance: Number.POSITIVE_INFINITY, f32: true });
 for (const t of ["webgl2", "webgpu"] as const) {
   const bad = new Map<number, string>();

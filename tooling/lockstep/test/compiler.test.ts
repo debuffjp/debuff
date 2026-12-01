@@ -247,7 +247,8 @@ test("a builtin of integer literals takes its type from where it is used", () =>
   const src = "export function f(a: i32, x: f32): vec2f { return vec2f(f32(a * clamp(7, -50, 70) + abs(-2)), x * min(2, 3)); }";
   assert.deepEqual([...(run(src, "f", new Float64Array(2), 3, 1.5) as Float64Array)], [23, 3]);
   const out = compile(src);
-  assert.match(out.wgsl, /clamp\(7i, \(-50i\), 70i\)/);
+  // Integer builtins of literals fold to one literal; float ones stay.
+  assert.match(out.wgsl, /\* 7i\) \+ 2i/);
   assert.match(out.glsl, /min\(2\.0, 3\.0\)/);
 });
 

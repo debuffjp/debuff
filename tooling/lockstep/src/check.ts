@@ -1,6 +1,6 @@
 // Types every expression, resolves every name and rejects what the three targets cannot all do.
 import { type Expr, type Item, parse, ShaderError, type Stmt, type Sym, type TypeRef } from "./parse.ts";
-import { ABS, BOOL, comp, F32, I32, named, same, show, type T, VOID, vec, width } from "./types.ts";
+import { ABS, BOOL, comp, F32, I32, isInt, named, same, show, type T, U32, VOID, vec, width } from "./types.ts";
 
 export type Bake = Record<string, number | boolean | readonly number[] | readonly (readonly number[])[]>;
 
@@ -44,6 +44,11 @@ const FLOAT1 = new Set(
 );
 const NUM1 = new Set(["abs", "sign"]);
 
+// Operators on i32 and u32 only. Shifts take their amount modulo 32, as JavaScript and WGSL do.
+const BITS = new Set(["&", "|", "^", "<<", ">>"]);
+const isShift = (op: string) => op === "<<" || op === ">>";
+const RANGE = { i32: [-(2 ** 31), 2 ** 31 - 1], u32: [0, 2 ** 32 - 1] } as const;
+
 // The vector comparison for each operator. GLSL and WGSL disagree on what `a == b` means for vectors, so lockstep
 // rejects the operators and names the function.
 const COMPARE: Record<string, string> = {
@@ -61,7 +66,7 @@ const BUILTINS = [
   ...NUM1,
   ..."min max pow atan2 mod step clamp mix smoothstep dot distance length normalize cross".split(" "),
   ..."lessThan lessThanEqual greaterThan greaterThanEqual equal notEqual all any not".split(" "),
-  ..."f32 i32 bool vec2f vec3f vec4f vec2i vec3i vec4i vec2b vec3b vec4b".split(" "),
+  ..."f32 i32 u32 bool vec2f vec3f vec4f vec2i vec3i vec4i vec2u vec3u vec4u vec2b vec3b vec4b".split(" "),
 ];
 // Names from GLSL, HLSL and JavaScript that lockstep spells differently.
 const ALIASES: Record<string, string> = {
@@ -73,6 +78,10 @@ const ALIASES: Record<string, string> = {
   atan: "atan (one argument) or atan2(y, x)",
   float: "f32",
   int: "i32",
+  uint: "u32",
+  uvec2: "vec2u",
+  uvec3: "vec3u",
+  uvec4: "vec4u",
   vec2: "vec2f",
   vec3: "vec3f",
   vec4: "vec4f",
@@ -88,7 +97,7 @@ const ALIASES: Record<string, string> = {
 
 // GLSL and WGSL builtins lockstep doesn't have yet, so the suggestion doesn't offer a near-miss name instead.
 const MISSING = new Set(
-  "sinh cosh asinh acosh atanh fma ldexp frexp modf reflect refract faceforward determinant transpose inverse degrees radians isnan isinf select texture textureSize texelFetch textureLoad textureDimensions textureSampleLevel inversesqrt dpdx dpdy fwidth dFdx dFdy".split(
+  "sinh cosh asinh acosh atanh fma ldexp frexp modf reflect refract faceforward determinant transpose inverse degrees radians isnan isinf select texture textureSize texelFetch textureLoad textureDimensions textureSampleLevel inversesqrt dpdx dpdy fwidth dFdx dFdy bitcast countOneBits countLeadingZeros countTrailingZeros reverseBits firstLeadingBit firstTrailingBit extractBits insertBits bitCount bitfieldExtract bitfieldInsert bitfieldReverse findLSB findMSB".split(
     " ",
   ),
 );
@@ -146,11 +155,15 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
   const fail = (msg: string, at: number): never => {
     throw new ShaderError(msg, at, src);
   };
+  const fits = (v: number, s: "i32" | "u32", at: number) => {
+    const [lo, hi] = RANGE[s];
+    if (!(v >= lo && v <= hi)) fail(`${v} doesn't fit in ${s} (${lo} to ${hi})`, at);
+  };
   const structs = new Map<string, Extract<T, { k: "st" }>>();
   const typeOf = (r: TypeRef, len?: number): T => {
     const t = structs.get(r.name) ?? named(r.name);
     if (t?.k === "st" && r.array) fail("arrays of structs are not supported", r.at);
-    if (!t) fail(`unknown type '${r.name}' (use f32, i32, bool or vec2f..vec4i)`, r.at);
+    if (!t) fail(`unknown type '${r.name}' (use f32, i32, u32, bool or vec2f..vec4u)`, r.at);
     if (!r.array) return t as T;
     if (len === undefined) fail("an array needs a known length: bake its value or give it one in `sizes`", r.at);
     return { k: "a", of: t as T, len: len as number };
@@ -255,7 +268,9 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
       let t = v.t.k === "s" && v.t.s === "abs" ? F32 : v.t;
       if (it.type) {
         const want = typeOf(it.type, t.k === "a" ? t.len : undefined);
-        if (!(same(want, t) || (comp(want) === "i32" && v.t === ABS) || (want.k === "a" && t.k === "a" && width(want.of) === width(t.of))))
+        const intWant = comp(want) === "i32" || comp(want) === "u32";
+        if (intWant && v.t === ABS) fits(v.value[0] as number, comp(want) as "u32", it.at);
+        if (!(same(want, t) || (intWant && v.t === ABS) || (want.k === "a" && t.k === "a" && width(want.of) === width(t.of))))
           fail(`'${it.name}' is ${show(want)} but its value is ${show(t)}`, it.at);
         t = want;
       }
@@ -286,24 +301,98 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
   const calls = new Map<string, Set<string>>();
 
   /** Gives integer literals inside `e` the kind `s`. */
-  const coerce = (e: Expr, s: "f32" | "i32" | "bool") => {
+  const coerce = (e: Expr, s: "f32" | "i32" | "u32" | "bool") => {
     if (!e.t || comp(e.t) !== "abs") return;
     if (s === "bool") fail("expected a bool, found a number: compare it, such as x != 0", e.at);
-    e.t = s === "f32" ? F32 : I32;
+    if (s === "f32" && (e.k === "un" ? e.op === "~" : e.k === "bin" && BITS.has(e.op)))
+      fail(`'${e.k === "un" ? "~" : (e as { op: string }).op}' needs i32 or u32; give the value a type, such as let m: i32 = ...`, e.at);
+    if (e.k === "num" && s !== "f32") fits(e.v, s as "i32", e.at);
+    e.t = s === "f32" ? F32 : s === "u32" ? U32 : I32;
+    // Integer literals joined by operators become one literal, wrapped as at run time: WGSL rejects a constant
+    // expression that overflows, where GLSL and JavaScript wrap.
+    if ((e.k === "bin" || e.k === "un" || e.k === "call") && s !== "f32") {
+      const v = fold(e, s as "i32");
+      if (v !== undefined) {
+        Object.assign(e as object, { k: "num", v, int: true });
+        return;
+      }
+    }
     if (e.k === "un") coerce(e.e, s);
     if (e.k === "bin") {
       coerce(e.a, s);
-      coerce(e.b, s);
+      // A shift's amount is a u32 already.
+      if (!isShift(e.op)) coerce(e.b, s);
     }
     if (e.k === "tern") {
       coerce(e.a, s);
       coerce(e.b, s);
     }
     // abs(4), min(1, 2) and the like: a builtin of integer literals is one too.
-    if (e.k === "call") for (const a of e.args) coerce(a, s);
+    if (e.k === "call") {
+      if (s === "u32" && NUM1.has(e.name)) fail(`${e.name}() of a u32 isn't supported: a u32 is never negative`, e.at);
+      for (const a of e.args) coerce(a, s);
+    }
+  };
+  const hasBits = (e: Expr): boolean =>
+    e.k === "un"
+      ? e.op === "~" || hasBits(e.e)
+      : e.k === "bin"
+        ? BITS.has(e.op) || hasBits(e.a) || hasBits(e.b)
+        : e.k === "tern"
+          ? hasBits(e.a) || hasBits(e.b)
+          : e.k === "call" && e.args.some(hasBits);
+  /** The value of an expression made only of integer literals, as `s` computes it, or undefined. */
+  const fold = (e: Expr, s: "i32" | "u32"): number | undefined => {
+    const w = (x: number) => (s === "u32" ? x >>> 0 : x | 0);
+    if (e.k === "num") {
+      if (!e.int) return undefined;
+      if (!(e.v >= -(2 ** 31) && e.v <= 2 ** 32 - 1)) fail(`${e.v} doesn't fit in 32 bits`, e.at);
+      return w(e.v);
+    }
+    if (e.k === "un" && (e.op === "~" || e.op === "-")) {
+      const x = fold(e.e, s);
+      return x === undefined ? undefined : w(e.op === "~" ? ~x : -x);
+    }
+    if (e.k === "call" && ["min", "max", "clamp", "abs"].includes(e.name)) {
+      const xs = e.args.map((x) => fold(x, s));
+      if (xs.some((x) => x === undefined)) return undefined;
+      const [x, y, z] = xs as number[];
+      if (e.name === "abs") return w(Math.abs(x as number));
+      if (e.name === "clamp") return Math.min(Math.max(x as number, y as number), z as number);
+      return Math[e.name as "min"](x as number, y as number);
+    }
+    if (e.k !== "bin") return undefined;
+    const a = fold(e.a, s);
+    const b = isShift(e.op) ? (e.b.k === "num" ? e.b.v : undefined) : fold(e.b, s);
+    if (a === undefined || b === undefined) return undefined;
+    switch (e.op) {
+      case "+":
+        return w(a + b);
+      case "-":
+        return w(a - b);
+      case "*":
+        return w(Math.imul(a, b));
+      case "/":
+        return b === 0 ? undefined : w(Math.trunc(a / b));
+      case "%":
+        return b === 0 ? undefined : w(a % b);
+      case "&":
+        return w(a & b);
+      case "|":
+        return w(a | b);
+      case "^":
+        return w(a ^ b);
+      case "<<":
+        return w(a << b);
+      case ">>":
+        return s === "u32" ? a >>> b : a >> b;
+    }
+    return undefined;
   };
   const settle = (e: Expr, def: "f32" | "i32") => {
-    if (e.t && comp(e.t) === "abs") coerce(e, def);
+    // Literals joined by bit operators can only be integers.
+    const bits = hasBits(e);
+    if (e.t && comp(e.t) === "abs") coerce(e, bits ? "i32" : def);
     return e.t as T;
   };
   /** Checks `e` can be used where `want` is expected, filling in literal kinds. */
@@ -331,9 +420,9 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
       if ((a.t as T).k === "v") shape = a.t;
     }
     const kinds = new Set(args.map((a) => comp(a.t as T)).filter((k) => k !== "abs"));
-    if (kinds.size > 1) fail("can't mix f32 and i32 here; convert with f32() or i32()", at);
-    const kind = floatOnly ? "f32" : ((kinds.values().next().value as "f32" | "i32" | undefined) ?? "f32");
-    if (floatOnly && kinds.has("i32")) fail("this needs f32; convert with f32()", at);
+    if (kinds.size > 1) fail(`can't mix ${[...kinds].join(" and ")} here; convert with f32(), i32() or u32()`, at);
+    const kind = floatOnly ? "f32" : ((kinds.values().next().value as "f32" | "i32" | "u32" | undefined) ?? "f32");
+    if (floatOnly && (kinds.has("i32") || kinds.has("u32"))) fail("this needs f32; convert with f32()", at);
     if (!floatOnly && kinds.size === 0 && !shape) return ABS;
     for (const a of args) coerce(a, kind);
     if (shape?.k === "v") {
@@ -342,7 +431,7 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
       for (let i = 0; i < args.length; i++) splatArg(args, i, shape as T);
       return shape;
     }
-    return kind === "f32" ? F32 : I32;
+    return kind === "f32" ? F32 : kind === "u32" ? U32 : I32;
   };
 
   function checkFn(f: FnInfo) {
@@ -350,6 +439,55 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
     for (const p of f.params) scope.vars.set(p.name, { kind: "param", t: p.t, id: p.id });
     const callees = new Set<string>();
     calls.set(f.name, callees);
+
+    /** Types `& | ^ << >>` once both sides are typed. A shift's amount becomes a u32 of the value's shape. */
+    const bitop = (e: Extract<Expr, { k: "bin" }>): T => {
+      for (const x of [e.a, e.b]) {
+        const t = x.t as T;
+        if (!((t.k === "s" || t.k === "v") && isInt(t)))
+          fail(`'${e.op}' needs i32 or u32, found ${show(t)}${comp(t) === "bool" ? "; for bools write && or ||" : ""}`, x.at);
+      }
+      if (isShift(e.op)) {
+        if (e.b.k === "num" && e.b.v < 0) fail(`shift by 0 to 31, found ${e.b.v}`, e.b.at);
+        coerce(e.b, "u32");
+        if (e.b.k === "num" && e.b.v > 31) fail(`shift by 0 to 31, found ${e.b.v}`, e.b.at);
+        const ta = e.a.t as T;
+        let tb = e.b.t as T;
+        if (ta.k === "s" && tb.k === "v") fail("can't shift a number by a vector", e.b.at);
+        if (ta.k === "v" && tb.k === "v" && ta.n !== tb.n) fail(`vector sizes differ: ${show(ta)} and ${show(tb)}`, e.at);
+        if (comp(tb) === "i32") {
+          const to = tb.k === "v" ? vec(tb.n, "u32") : U32;
+          e.b = { k: "call", name: tb.k === "v" ? vecName(tb.n, "u32") : "u32", args: [e.b], at: e.b.at, t: to };
+          tb = to;
+        }
+        if (ta.k === "v" && tb.k === "s") {
+          const args = [e.b];
+          splatArg(args, 0, vec(ta.n, "u32"));
+          e.b = args[0] as Expr;
+        }
+        return ta;
+      }
+      const ka = comp(e.a.t as T);
+      const kb = comp(e.b.t as T);
+      if (ka === "abs" && kb === "abs") return ABS;
+      if (ka === "abs") coerce(e.a, kb as "i32");
+      if (kb === "abs") coerce(e.b, ka as "i32");
+      const k1 = comp(e.a.t as T);
+      const k2 = comp(e.b.t as T);
+      if (k1 !== k2) fail(`can't mix ${k1} and ${k2} in '${e.op}'; convert with i32() or u32()`, e.at);
+      const va = e.a.t as T;
+      const vb = e.b.t as T;
+      if (va.k === "v" && vb.k === "v" && va.n !== vb.n) fail(`vector sizes differ: ${show(va)} and ${show(vb)}`, e.at);
+      // WGSL has no scalar-with-vector form of these, so the scalar becomes a vector.
+      const shape = va.k === "v" ? va : vb;
+      if (shape.k === "v") {
+        const args = [e.a, e.b];
+        splatArg(args, 0, shape);
+        splatArg(args, 1, shape);
+        [e.a, e.b] = args as [Expr, Expr];
+      }
+      return shape;
+    };
 
     const ex = (e: Expr, s: Scope): T => {
       e.t = exInner(e, s);
@@ -382,7 +520,12 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
             expect(e.e, BOOL, "'!'");
             return BOOL;
           }
+          if (e.op === "~") {
+            if (!((t.k === "s" || t.k === "v") && isInt(t))) fail(`'~' needs i32 or u32, found ${show(t)}`, e.at);
+            return t;
+          }
           numeric(e.e, "'-'");
+          if (comp(t) === "u32") fail("u32 can't be negated: write 0 - x for the wrapped value, or convert with i32()", e.at);
           return t;
         }
         case "bin": {
@@ -415,6 +558,7 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
             // unify may have spread a scalar into a vector; comparisons stay scalar, so undo is not needed.
             return BOOL;
           }
+          if (BITS.has(e.op)) return bitop(e);
           const ta = e.a.t as T;
           const tb = e.b.t as T;
           numeric(e.a, `'${e.op}'`);
@@ -424,7 +568,7 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
           if (comp(tb) === "abs") coerce(e.b, comp(ta) as "f32");
           const ka = comp(e.a.t as T);
           const kb = comp(e.b.t as T);
-          if (ka !== kb) fail(`can't mix ${ka} and ${kb} in '${e.op}'; convert with f32() or i32()`, e.at);
+          if (ka !== kb) fail(`can't mix ${ka} and ${kb} in '${e.op}'; convert with f32(), i32() or u32()`, e.at);
           const va = e.a.t as T;
           const vb = e.b.t as T;
           if (va.k === "v" && vb.k === "v" && va.n !== vb.n) fail(`vector sizes differ: ${show(va)} and ${show(vb)}`, e.at);
@@ -521,6 +665,7 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
           argc(1);
           const a = e.args[0] as Expr;
           if ((a.t as T).k !== "s") fail(`${e.name}() takes a scalar`, e.at);
+          if (ctor.s === "u32") coerce(a, "u32");
           settle(a, ctor.s === "f32" ? "f32" : "i32");
           return ctor;
         }
@@ -547,6 +692,8 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
       }
       if (FLOAT1.has(e.name) || NUM1.has(e.name)) {
         argc(1);
+        if (NUM1.has(e.name) && comp(e.args[0]?.t as T) === "u32")
+          fail(`${e.name}() of a u32 isn't supported: a u32 is never negative${e.name === "sign" ? ", so compare it with 0" : ""}`, e.at);
         return unify(e.args, FLOAT1.has(e.name), e.at);
       }
       switch (e.name) {
@@ -671,6 +818,14 @@ export function check(src: string, bake: Bake = {}, sizes: Record<string, number
           const tt = x.target.t as T;
           if (x.op === "=") {
             exAs(x.value, tt, s, "assignment");
+            return;
+          }
+          const op = x.op.slice(0, -1);
+          if (BITS.has(op)) {
+            const b: Extract<Expr, { k: "bin" }> = { k: "bin", op, a: x.target, b: x.value, at: x.at };
+            ex(x.value, s);
+            bitop(b);
+            x.value = b.b;
             return;
           }
           ex(x.value, s);

@@ -1,5 +1,5 @@
 /** Scalar kinds. `abs` is an integer literal whose kind is set by where it is used, as in WGSL. */
-export type Scalar = "f32" | "i32" | "bool";
+export type Scalar = "f32" | "i32" | "u32" | "bool";
 export type T =
   | { k: "s"; s: Scalar | "abs" }
   | { k: "v"; n: 2 | 3 | 4; s: Scalar }
@@ -9,6 +9,7 @@ export type T =
 
 export const F32: T = { k: "s", s: "f32" };
 export const I32: T = { k: "s", s: "i32" };
+export const U32: T = { k: "s", s: "u32" };
 export const BOOL: T = { k: "s", s: "bool" };
 export const ABS: T = { k: "s", s: "abs" };
 export const VOID: T = { k: "void" };
@@ -17,9 +18,10 @@ export const vec = (n: number, s: Scalar): T => ({ k: "v", n: n as 2 | 3 | 4, s 
 export function named(name: string): T | undefined {
   if (name === "f32" || name === "number") return F32;
   if (name === "i32") return I32;
+  if (name === "u32") return U32;
   if (name === "bool" || name === "boolean") return BOOL;
-  const m = /^vec([234])([fib])$/.exec(name);
-  if (m) return vec(Number(m[1]), m[2] === "f" ? "f32" : m[2] === "i" ? "i32" : "bool");
+  const m = /^vec([234])([fiub])$/.exec(name);
+  if (m) return vec(Number(m[1]), ({ f: "f32", i: "i32", u: "u32", b: "bool" } as const)[m[2] as "f"]);
   return undefined;
 }
 
@@ -44,3 +46,8 @@ export function fieldAt(t: Extract<T, { k: "st" }>, name: string): { start: numb
   return undefined;
 }
 export const comp = (t: T): Scalar | "abs" => (t.k === "v" ? t.s : t.k === "s" ? t.s : "f32");
+/** i32 or u32, or an integer literal. */
+export const isInt = (t: T): boolean => {
+  const c = comp(t);
+  return c === "i32" || c === "u32" || c === "abs";
+};
