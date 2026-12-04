@@ -57,7 +57,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
-    "playwright-core": "^1.65.0"
+    "playwright-core": "^1.65.1"
   },
   "peerDependencies": {
     "playwright-core": ">=1.50"
