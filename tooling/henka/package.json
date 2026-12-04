@@ -55,7 +55,7 @@
     "build": "tsc -b"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "vite": "^8.3.7",
     "vitest": "^5.0.5"
   },
