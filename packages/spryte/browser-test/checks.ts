@@ -1884,4 +1884,41 @@ function hostCanvas(): WebGL2RenderingContext {
   check("frames of shapes only under blendSpace linear: the shape is drawn", pixel[1] > 240, `${pixel.join(",")}`);
 }
 
+// Each batch uploads into fresh storage: cutting a frame into many more batches, over several frames and past a
+// full batch of 16,384, draws the same pixels.
+{
+  const frames = async (extraBreaks: boolean): Promise<Uint8Array> => {
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const draw = createRenderer(canvas, { backend: "webgl2", smooth: false });
+    await draw.ready;
+    draw.resize(W, H);
+    const out = new Uint8Array(W * H * 4);
+    for (let f = 0; f < 3; f++) {
+      draw.begin("#102030", W / 2, H / 2, 2);
+      const n = f === 1 ? 40_000 : 3_000;
+      const group = (from: number) => {
+        for (let i = from; i < Math.min(n, from + 25); i++) {
+          if (i % 50 === 0) draw.blend(i % 100 === 0 ? "add" : "normal");
+          draw.sprite(img, (i * 7.3 + f * 3) % 80, (i * 3.1) % 60, { alpha: 0.5, tint: i % 3 ? "#fff" : "#f80" });
+        }
+      };
+      // A clip of the whole view changes no pixel, but setting and clearing it ends the batch.
+      for (let i = 0; i < n; i += 25) {
+        if (extraBreaks) draw.clip(0, 0, W / 2, H / 2, () => group(i));
+        else group(i);
+      }
+      draw.blend("normal");
+      draw.end();
+    }
+    const raw = draw.raw;
+    if (raw.kind === "webgl2") raw.gl.readPixels(0, 0, W, H, raw.gl.RGBA, raw.gl.UNSIGNED_BYTE, out);
+    draw.dispose();
+    if (raw.kind === "webgl2") raw.gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return flipRows(out);
+  };
+  record("a frame cut into 1,600 more batches draws the same, over three frames (webgl2)", await frames(false), await frames(true));
+}
+
 (window as unknown as { __checks: unknown }).__checks = results;

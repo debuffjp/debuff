@@ -14,7 +14,9 @@ import { WebGL2Backend } from "../src/webgl2.js";
  * `delete*` marks it deleted, so tests can check uploads, batching and that nothing leaks.
  */
 function fakeGL(active: { name: string; type: string; size?: number }[] = []) {
-  const calls: { name: string; args: unknown[] }[] = [];
+  // `data`: a copy of what a bufferData upload sent, as the GPU keeps it: spryte reuses (and may clear) its arrays
+  // right after, and `args` keeps the array itself so tests can check which one was sent.
+  const calls: { name: string; args: unknown[]; data?: Float32Array }[] = [];
   const created: { kind: string; deleted: boolean }[] = [];
   const listeners = new Map<string, (e: Event) => void>();
   const canvas = {
@@ -47,8 +49,8 @@ function fakeGL(active: { name: string; type: string; size?: number }[] = []) {
       if (/^[A-Z0-9_]+$/.test(key)) return key; // constants: their own name, readable in assertions
       return (...args: unknown[]) => {
         // An upload copies its data, as the GPU does: spryte reuses (and may clear) the array right after.
-        if (key === "bufferSubData" && args[2] instanceof Float32Array) args[2] = args[2].slice();
-        calls.push({ name: key, args });
+        if (key === "bufferData" && args[1] instanceof Float32Array) calls.push({ name: key, args, data: args[1].slice() });
+        else calls.push({ name: key, args });
         if (key.startsWith("create")) {
           const obj = { kind: key.slice(6), deleted: false };
           created.push(obj);
@@ -332,8 +334,9 @@ describe("WebGL2Backend", () => {
   });
 
   describe("sprites", () => {
-    const sprite = (calls: { name: string; args: unknown[] }[], i = 0) => {
-      const f = calls.findLast((c) => c.name === "bufferSubData")?.args[2] as Float32Array;
+    const sprite = (calls: { name: string; args: unknown[]; data?: Float32Array }[], i = 0) => {
+      // The last batch upload: the instance buffer gets fresh storage per batch, sized to the batch.
+      const f = calls.findLast((c) => c.name === "bufferData" && c.data?.length === 16_384 * 14)?.data as Float32Array;
       return Array.from(f.subarray(i * 14, i * 14 + 13));
     };
 
@@ -558,8 +561,8 @@ describe("WebGL2Backend", () => {
       const fx = new Shader("vec4 effect(vec4 color, highp vec2 uv) { return vec4(user(), user2(), 0.0, 1.0); }");
       const userUploads = () =>
         calls
-          .filter((c) => c.name === "bufferSubData" && (c.args[2] as Float32Array).length === 16_384 * 2)
-          .map((c) => [...(c.args[2] as Float32Array).subarray(0, 8)]);
+          .filter((c) => c.name === "bufferData" && c.data?.length === 16_384 * 2)
+          .map((c) => [...(c.data as Float32Array).subarray(0, 8)]);
       draw.begin("#000", 100, 50, 1);
       draw.sprite(image(), 0, 0, { user: 9 }); // no custom shader: nothing to read it
       draw.withShader(fx, () => {
