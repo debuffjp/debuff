@@ -63,6 +63,7 @@
     "example:jupiter": "vite examples/jupiter",
     "example:html": "vite examples/html-in-canvas",
     "example:mesh": "vite examples/mesh",
+    "example:batches": "vite examples/batches",
     "test:pixi": "node examples/pixi/check.mjs",
     "test:browser": "node browser-test/run.mjs"
   },

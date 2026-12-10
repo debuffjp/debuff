@@ -1843,12 +1843,16 @@ export class WebGL2Backend implements Backend {
       this.sprites = false;
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.f32, 0, this.count * (STRIDE / 4));
+    // Fresh storage for every batch, as the other streamed buffers get. Rewriting the start of the buffer with
+    // bufferSubData made the GPU finish the frame's earlier batches first: on a Mali-G715 phone, 200 batch breaks
+    // took 253 ms a frame that way and 16.8 ms (the display's refresh) this way. Writing each batch further along
+    // the same buffer was worse still (1.6 s), so it's a new allocation each time.
+    gl.bufferData(gl.ARRAY_BUFFER, this.f32, gl.STREAM_DRAW, 0, this.count * (STRIDE / 4));
     const user = this.userUsed ? this.userData : undefined;
     if (user) {
       this.userBuffer ??= this.createUserBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, this.userBuffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, user, 0, this.count * 2);
+      gl.bufferData(gl.ARRAY_BUFFER, user, gl.STREAM_DRAW, 0, this.count * 2);
       gl.enableVertexAttribArray(USER_LOC);
       // Disabled, the attribute reads the context-wide constant, which other programs on this context may have set.
     } else if (this.shader) gl.vertexAttrib2f(USER_LOC, 0, 0);
