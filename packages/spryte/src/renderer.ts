@@ -31,6 +31,13 @@ export interface RendererOptions {
    * the Canvas 2D fallback always mixes sRGB. Default `srgb`.
    */
   blendSpace?: "srgb" | "linear";
+  /**
+   * Give the canvas a depth buffer, for depth tests you set up yourself through `draw.raw`. spryte draws in call
+   * order and never reads one, so by default the canvas has none (since 0.18.0; before that every canvas got
+   * WebGL's default depth buffer, usually 24 bits, about 4 bytes per pixel that nothing used). WebGL2 only.
+   * Default false.
+   */
+  depth?: boolean;
 }
 
 /**
@@ -46,9 +53,11 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
   if (choice !== "2d") {
     // alpha:false lets the compositor skip blending. No desynchronized: the low-latency path flickers on
     // Windows laptops with two GPUs (seen in shipped games), and the latency it saves is a frame at most.
-    // preserveDrawingBuffer:false is fastest; captures render and read in the same task.
+    // preserveDrawingBuffer:false is fastest; captures render and read in the same task. depth:false unless asked:
+    // WebGL's default is a depth buffer, which spryte never reads, and Chrome clears it every frame.
     const gl = canvas.getContext("webgl2", {
       alpha: options.transparent ?? false,
+      depth: options.depth ?? false,
       antialias: false,
       premultipliedAlpha: true,
       powerPreference: "high-performance",
