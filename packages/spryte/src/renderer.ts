@@ -55,14 +55,16 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
     // Windows laptops with two GPUs (seen in shipped games), and the latency it saves is a frame at most.
     // preserveDrawingBuffer:false is fastest; captures render and read in the same task. depth:false unless asked:
     // WebGL's default is a depth buffer, which spryte never reads, and Chrome clears it every frame.
+    const linear = options.blendSpace === "linear";
     const gl = canvas.getContext("webgl2", {
       alpha: options.transparent ?? false,
-      depth: options.depth ?? false,
+      // Linear mode draws into its own framebuffer, which gets the depth buffer instead.
+      depth: !linear && options.depth === true,
       antialias: false,
       premultipliedAlpha: true,
       powerPreference: "high-performance",
     });
-    if (gl && options.blendSpace === "linear") linearContexts.add(gl);
+    if (gl && linear) linearContexts.set(gl, options.depth === true);
     if (gl) return new Draw(new WebGL2Backend(gl, options.mipmaps), options.smooth ?? true);
     if (choice === "webgl2")
       throw new Error('spryte: WebGL2 is unavailable in this browser (use backend: "auto" to fall back to Canvas 2D)');

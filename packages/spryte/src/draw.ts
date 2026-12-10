@@ -1,4 +1,13 @@
-import { type Backend, type BlendMode, type ClipRect, type Matrix, pixel, type RawContext, type TextureSource } from "./backend.js";
+import {
+  type Backend,
+  type BlendMode,
+  type ClipRect,
+  type DepthBlock,
+  type Matrix,
+  pixel,
+  type RawContext,
+  type TextureSource,
+} from "./backend.js";
 import type { BitmapFont } from "./bitmap-font.js";
 import { type Color, toRGBA } from "./color.js";
 import { placeAt, type SpritesEach } from "./copies.js";
@@ -42,6 +51,11 @@ export interface SpriteDrawOptions {
   user?: number | undefined;
   /** A second float, read as `user2()` (since 0.16). Default 0. */
   user2?: number | undefined;
+  /**
+   * Inside a `depth()` block: how near this sprite is, in the block's `range` units, larger nearer (since 0.18).
+   * Default: the block's `at`. Ignored outside a block and on the Canvas 2D fallback.
+   */
+  depth?: number | undefined;
 }
 
 /** Sprite options with every field present (`undefined` for a default): what `spriteOptions()` returns. */
@@ -76,6 +90,7 @@ export function spriteOptions(o: SpriteDrawOptions = {}): FullSpriteDrawOptions 
     smooth: o.smooth,
     user: o.user,
     user2: o.user2,
+    depth: o.depth,
   };
 }
 
@@ -124,6 +139,8 @@ export class Draw {
   readonly clips: ClipRect[] = [];
   /** @internal */
   shader: Shader | null = null;
+  /** @internal The `depth()` block drawing is in, if any. */
+  dm: DepthBlock | null = null;
   /** The render target being drawn into, or null for the canvas. */
   /** @internal */
   target: RenderTarget | null = null;
@@ -495,12 +512,12 @@ export class Draw {
       // Every offset used must fit inside the last record.
       const e = each as SpritesEach;
       let last = (e.position ?? 0) + 1;
-      for (const field of [e.scale, e.rotation, e.color, e.frame, e.user, e.user2])
+      for (const field of [e.scale, e.rotation, e.color, e.frame, e.user, e.user2, e.depth])
         if (typeof field === "number") last = Math.max(last, field);
       count = Math.min(Math.floor(count) || 0, Math.floor((positions.length - last - 1) / stride) + 1);
     } else count = Math.min(Math.floor(count) || 0, positions.length >> 1);
     if (each && !stride) {
-      for (const field of [each.scale, each.rotation, each.color, each.frame, each.user, each.user2]) {
+      for (const field of [each.scale, each.rotation, each.color, each.frame, each.user, each.user2, each.depth]) {
         if (typeof field === "number") throw new TypeError("draw.sprites: offsets in each need each.stride");
         if (field !== undefined) count = Math.min(count, field.length);
       }
@@ -509,8 +526,14 @@ export class Draw {
       this.warnIfDetached(positions, each);
       return;
     }
-    // Under a custom shader, the per-copy program runs the effect: route plain copies through it too.
-    if (stride || this.shader || (each && (each.scale || each.rotation || each.color || each.frame || each.user || each.user2))) {
+    // Under a custom shader, the per-copy program runs the effect, and in a depth block it carries the depth: route
+    // plain copies through it too.
+    if (
+      stride ||
+      this.shader ||
+      this.dm ||
+      (each && (each.scale || each.rotation || each.color || each.frame || each.user || each.user2 || each.depth))
+    ) {
       this.spritesEach(frame, positions, count, o, each ?? NO_EACH);
       return;
     }
@@ -591,6 +614,7 @@ export class Draw {
       rotation,
       color: this.spriteColor(o),
       flash: o.flash ?? 0,
+      depth: o.depth,
       smooth,
       // Like sprite(): per copy, whole pixels when that copy doesn't rotate.
       snap: !smooth && m[1] === 0 && m[2] === 0,
@@ -704,7 +728,7 @@ export class Draw {
   createTarget(width: number, height: number, options: TargetOptions & { data?: boolean } = {}): RenderTarget {
     const want = options.format ?? "rgba8";
     const format = want === "rgba8" || this.backend.supportsTarget?.(want) ? want : "rgba8";
-    const target = new RenderTarget(width, height, format);
+    const target = new RenderTarget(width, height, format, options.depth && (options.depthBits ?? 24));
     return options.data ? asData(target) : target;
   }
 

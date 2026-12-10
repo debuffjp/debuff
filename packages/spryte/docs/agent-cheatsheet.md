@@ -76,6 +76,16 @@ const ground = draw.record((d) => tiles.forEach((k) => d.sprite(frames[k.id], k.
 draw.replay(ground);                                  // each frame; ground.dispose() when done
 ```
 
+For what call order can't sort (isometric scenes, walls in front of and behind people), give sprites a depth instead of sorting (0.18+):
+
+```ts
+const draw = createRenderer(canvas, { smooth: false, depth: true });
+depth(draw, "cutout", { range: [0, 64] }, () => draw.sprite(img, x, y, { depth: wx + wy })); // larger is nearer
+depth(draw, "blend", { range: [0, 64] }, () => draw.sprite(glass, gx, gy, { depth: gd, alpha: 0.4 })); // soft edges, last
+```
+
+Draw `"opaque"`, then `"cutout"`, then `"blend"`; spryte never reorders. Shapes and text sit at the block's `at` (default: the far end). Without `depth: true`, `depth()` throws.
+
 `begin()` and `end()` belong to the screen pass only. Calling them inside `into()` gave an all-black target in testing, with no error. Inside `into()` the target starts transparent. On a target, `uv.y` runs bottom to top in a shader.
 
 ## Real HTML in the scene

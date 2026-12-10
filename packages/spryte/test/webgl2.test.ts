@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import type { Matrix, TextureSource } from "../src/backend.js";
+import { describe, expect, it, vi } from "vitest";
+import type { Backend, Matrix, TextureSource } from "../src/backend.js";
+import { depth } from "../src/depth.js";
 import { Draw } from "../src/draw.js";
 import { blur, filter } from "../src/filters.js";
 import { asData, byteToLinear, linearContexts } from "../src/linear.js";
@@ -935,7 +936,7 @@ describe("WebGL2Backend", () => {
 describe("blendSpace linear", () => {
   const linearGL = () => {
     const f = fakeGL();
-    linearContexts.add(f.gl);
+    linearContexts.set(f.gl, false);
     return f;
   };
 
@@ -1046,5 +1047,139 @@ describe("blendSpace linear", () => {
     be.setTarget(new RenderTarget(8, 8), 0, 8, 8);
     const formats = calls.filter((c) => c.name === "texImage2D" && c.args[3] === 8).map((c) => c.args[2]);
     expect(formats).toEqual(["RGBA", "SRGB8_ALPHA8"]);
+  });
+});
+
+describe("depth()", () => {
+  /** A fake context that has a depth buffer, a Draw on it, and its first frame begun. */
+  const withDepthBuffer = (has = true) => {
+    const f = fakeGL();
+    (f.gl as unknown as { getContextAttributes: () => { depth: boolean } }).getContextAttributes = () => ({ depth: has });
+    const be = new WebGL2Backend(f.gl);
+    const draw = new Draw(be, false);
+    draw.begin("#000", 100, 50, 1);
+    return { ...f, be, draw };
+  };
+  const last = (calls: { name: string; args: unknown[] }[], name: string, arg0?: unknown) =>
+    calls.filter((c) => c.name === name && (arg0 === undefined || c.args[0] === arg0)).at(-1);
+
+  it("installs into the renderer on first use only, and changes nothing before", () => {
+    const { be, draw, calls } = withDepthBuffer();
+    expect(Object.getPrototypeOf(be)).toBe(WebGL2Backend.prototype);
+    draw.sprite(image(), 10, 10);
+    expect(calls.some((c) => c.name === "enable" && c.args[0] === "DEPTH_TEST")).toBe(false);
+    depth(draw, "opaque", { range: [0, 10] }, () => draw.sprite(image(), 10, 10, { depth: 3 }));
+    expect(Object.getPrototypeOf(be)).not.toBe(WebGL2Backend.prototype);
+    expect(be).toBeInstanceOf(WebGL2Backend);
+  });
+
+  it("sets each mode's depth and blend state, and turns depth off after the block", () => {
+    const { draw, calls } = withDepthBuffer();
+    depth(draw, "opaque", {}, () => {
+      expect(last(calls, "depthMask")?.args[0]).toBe(true);
+      expect(last(calls, "disable", "BLEND")).toBeDefined();
+      expect(last(calls, "depthFunc")?.args[0]).toBe("LEQUAL");
+    });
+    depth(draw, "blend", {}, () => {
+      expect(last(calls, "depthMask")?.args[0]).toBe(false);
+    });
+    expect(last(calls, "disable", "DEPTH_TEST")).toBeDefined();
+    expect(last(calls, "enable", "BLEND")).toBeDefined();
+    expect(last(calls, "depthMask")?.args[0]).toBe(true);
+  });
+
+  it("uploads each sprite's depth, marks the ones without, and starts the next batch clean", () => {
+    const { draw, calls } = withDepthBuffer();
+    const img = image();
+    const uploads = () => calls.filter((c) => c.name === "bufferData" && c.data?.length === 16_384);
+    depth(draw, "cutout", { range: [0, 10] }, () => {
+      draw.sprite(img, 1, 1, { depth: 1 });
+      draw.sprite(img, 2, 2);
+      draw.sprite(img, 3, 3, { depth: 3 });
+    });
+    const first = uploads().at(-1);
+    expect(first?.args[4]).toBe(3);
+    expect(Array.from(first?.data?.subarray(0, 3) ?? [])).toEqual([1, -3e38, 3].map(Math.fround));
+    depth(draw, "cutout", { range: [0, 10] }, () => draw.sprite(img, 4, 4));
+    expect(uploads().at(-1)?.data?.[0]).toBe(Math.fround(-3e38));
+  });
+
+  it("sends the range and the block's at to the program", () => {
+    const { draw, calls } = withDepthBuffer();
+    depth(draw, "opaque", { range: [2, 6], at: 5 }, () => draw.sprite(image(), 1, 1));
+    expect(last(calls, "uniform3f")?.args.slice(1)).toEqual([2, 0.25, 5]);
+  });
+
+  it("gives gl_FragDepth only to shaders that define depth()", () => {
+    const { draw, shaderSources } = withDepthBuffer();
+    const plain = new Shader("vec4 effect(vec4 color, highp vec2 uv) { return source(uv) * color; }");
+    const slope = new Shader(`vec4 effect(vec4 color, highp vec2 uv) { return source(uv) * color; }
+highp float depth(highp float d, highp vec2 uv) { return d + frameUv().y; }`);
+    const before = shaderSources.length;
+    depth(draw, "opaque", {}, () => {
+      draw.withShader(plain, () => draw.sprite(image(), 1, 1));
+      draw.withShader(slope, () => draw.sprite(image(), 1, 1));
+    });
+    const linked = shaderSources.slice(before).filter((s) => s.includes("outColor ="));
+    const writes = linked.filter((s) => s.includes("gl_FragDepth"));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toContain("return d + frameUv().y;");
+  });
+
+  it("drops pixels below half alpha only in cutout, from a separate program", () => {
+    const { draw, shaderSources } = withDepthBuffer();
+    const before = shaderSources.length;
+    depth(draw, "opaque", {}, () => draw.sprite(image(), 1, 1));
+    depth(draw, "cutout", {}, () => draw.sprite(image(), 1, 1));
+    const added = shaderSources.slice(before);
+    expect(added.filter((s) => s.includes("outColor =") && s.includes("discard"))).toHaveLength(1);
+    expect(added.filter((s) => s.includes("invariant gl_Position"))).toHaveLength(2);
+  });
+
+  it("throws without a depth buffer, with the fix in the message, and leaves nothing on", () => {
+    const { draw, calls } = withDepthBuffer(false);
+    expect(() => depth(draw, "opaque", {}, () => {})).toThrow("createRenderer(canvas, { depth: true })");
+    expect(calls.some((c) => c.name === "enable" && c.args[0] === "DEPTH_TEST")).toBe(false);
+    draw.sprite(image(), 1, 1);
+    draw.end();
+  });
+
+  it("clears depth with the colour, invalidates it at end(), and turns a block off when it throws", () => {
+    const { draw, calls } = withDepthBuffer();
+    depth(draw, "opaque", {}, () => {});
+    draw.end();
+    expect(last(calls, "invalidateFramebuffer")?.args[1]).toEqual(["DEPTH"]);
+    draw.begin("#000", 100, 50, 1);
+    // Constants are their names in the fake, so two OR-ed bits read 0: one call cleared both.
+    expect(last(calls, "clear")?.args[0]).toBe(0);
+    expect(() =>
+      depth(draw, "opaque", {}, () => {
+        throw new Error("game bug");
+      }),
+    ).toThrow("game bug");
+    expect(last(calls, "disable", "DEPTH_TEST")).toBeDefined();
+  });
+
+  it("runs the block in call order, warning once, where there's no WebGL2 renderer", () => {
+    const draw = new Draw({ kind: "2d" } as unknown as Backend, false);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let ran = 0;
+    depth(draw, "opaque", {}, () => ran++);
+    depth(draw, "blend", {}, () => ran++);
+    expect(ran).toBe(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it("routes draw.sprites through the per-copy program in a block, with each.depth in its own stream", () => {
+    const { draw, calls } = withDepthBuffer();
+    const pos = new Float32Array([1, 2, 3, 4]);
+    const d = new Float32Array([7, 8]);
+    depth(draw, "opaque", { range: [0, 10] }, () => {
+      draw.sprites(image(), pos, 2, {}, { depth: d });
+      draw.sprites(image(), pos, 2, { depth: 4 });
+    });
+    expect(calls.some((c) => c.name === "bufferData" && c.args[1] === d)).toBe(true);
+    expect(calls.some((c) => c.name === "vertexAttrib1f" && c.args[0] === 9 && c.args[1] === 4)).toBe(true);
   });
 });
