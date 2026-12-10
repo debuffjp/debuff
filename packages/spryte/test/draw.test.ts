@@ -111,6 +111,7 @@ describe("Draw", () => {
       "smooth",
       "user",
       "user2",
+      "depth",
     ]);
     expect(Object.values(empty).every((v) => v === undefined)).toBe(true);
     const set = spriteOptions({ tint: "#f00", smooth: true, rotation: 1 });

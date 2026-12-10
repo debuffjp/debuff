@@ -42,6 +42,11 @@ export interface SpriteDrawOptions {
   user?: number | undefined;
   /** A second float, read as `user2()` (since 0.16). Default 0. */
   user2?: number | undefined;
+  /**
+   * Experimental: this sprite's depth inside a `depth()` block, in the block's range units, larger nearer. Default:
+   * the far end of the range. Ignored outside `depth()` and on the Canvas 2D fallback.
+   */
+  depth?: number | undefined;
 }
 
 /** Sprite options with every field present (`undefined` for a default): what `spriteOptions()` returns. */
@@ -76,6 +81,7 @@ export function spriteOptions(o: SpriteDrawOptions = {}): FullSpriteDrawOptions 
     smooth: o.smooth,
     user: o.user,
     user2: o.user2,
+    depth: o.depth,
   };
 }
 

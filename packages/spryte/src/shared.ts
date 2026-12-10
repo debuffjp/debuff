@@ -60,6 +60,8 @@ export function createSharedRenderer(gl: WebGL2RenderingContext, options: Shared
  * binds samplers, so spryte's would override its texture filtering).
  */
 class SharedBackend extends WebGL2Backend {
+  /** The host owns the depth buffer and its state. */
+  protected override readonly depthAllowed = false;
   fb: WebGLFramebuffer | null = null;
   fbW: number;
   fbH: number;
