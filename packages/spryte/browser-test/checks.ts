@@ -10,6 +10,7 @@ import {
   createRenderer,
   createSharedRenderer,
   type Draw,
+  depth,
   type Filter,
   type Frame,
   filter,
@@ -1882,6 +1883,88 @@ function hostCanvas(): WebGL2RenderingContext {
   if (raw.kind === "webgl2") raw.gl.getExtension("WEBGL_lose_context")?.loseContext();
   check("frames of shapes only under blendSpace linear: no GL error", error === 0, `0x${error.toString(16)}`);
   check("frames of shapes only under blendSpace linear: the shape is drawn", pixel[1] > 240, `${pixel.join(",")}`);
+}
+
+// Experimental depth(): drawn out of order against the depth buffer, a scene matches the same scene in painter's order.
+{
+  /** `render` on a canvas with a depth buffer. */
+  const renderDepth = async (scene: (draw: Draw) => void): Promise<Uint8Array> => {
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const draw = createRenderer(canvas, { backend: "webgl2", smooth: false, depth: true });
+    await draw.ready;
+    draw.resize(W, H);
+    draw.begin("#102030", W / 2, H / 2, 2);
+    scene(draw);
+    draw.end();
+    const raw = draw.raw;
+    const out = new Uint8Array(W * H * 4);
+    if (raw.kind === "webgl2") raw.gl.readPixels(0, 0, W, H, raw.gl.RGBA, raw.gl.UNSIGNED_BYTE, out);
+    draw.dispose();
+    if (raw.kind === "webgl2") raw.gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return flipRows(out);
+  };
+  // A plus sign: opaque arms, fully transparent corners, so cutout and blending agree pixel for pixel.
+  const plus = document.createElement("canvas");
+  plus.width = 10;
+  plus.height = 10;
+  const g = plus.getContext("2d") as CanvasRenderingContext2D;
+  g.fillStyle = "#fff";
+  g.fillRect(3, 0, 4, 10);
+  g.fillRect(0, 3, 10, 4);
+  const range = { range: [0, 10] as const };
+
+  const painter = await render((d) => {
+    d.sprite(plus, 20, 20, { tint: "#e23" }); // far
+    d.sprite(plus, 24, 24, { tint: "#cffb2d" }); // near
+    d.sprite(plus, 40, 22, { tint: "#38f", alpha: 0.5 }); // glass, behind the box below
+    d.sprite(plus, 44, 24, { tint: "#fc0" }); // box
+    d.rect(0, 0, 80, 8, "#ffffff80"); // after depth: blends as usual
+  });
+  const depthFirst = await renderDepth((d) => {
+    depth(d, "cutout", range, () => {
+      d.sprite(plus, 24, 24, { tint: "#cffb2d", depth: 2 });
+      d.sprite(plus, 44, 24, { tint: "#fc0", depth: 2 });
+      d.sprite(plus, 20, 20, { tint: "#e23", depth: 1 });
+    });
+    depth(d, "blend", range, () => d.sprite(plus, 40, 22, { tint: "#38f", alpha: 0.5, depth: 1 }));
+    d.rect(0, 0, 80, 8, "#ffffff80");
+  });
+  record("depth(): cutout near-first and a blended pane behind == painter's order (webgl2)", painter, depthFirst);
+
+  // Per-pixel depth from a custom shader: the left half of a bar is in front of a square, the right half behind.
+  const split = new Shader(`vec4 effect(vec4 color, highp vec2 uv) {
+  spryte_setDepth(spryte_depth() + (frameUv().x < 0.5 ? 1.0 : -1.0));
+  return source(uv) * color;
+}`);
+  const px = await renderDepth((d) => {
+    depth(d, "opaque", range, () => {
+      d.withShader(split, () => d.sprite(plus, 40, 30, { tint: "#e23", scaleX: 4, scaleY: 0.6, depth: 5 }));
+      d.sprite(plus, 40, 30, { tint: "#38f", scaleX: 2.4, scaleY: 0.6, depth: 5 });
+    });
+  });
+  // At scale 2 the bar spans canvas x 40..120 and the square 56..104, both around canvas y 60.
+  const left = pixelAt(px, 62, 60);
+  const right = pixelAt(px, 98, 60);
+  check(
+    "depth(): spryte_setDepth puts the bar's left half in front (red) and its right half behind (blue)",
+    left[0] > 200 && left[2] < 80 && right[2] > 200 && right[0] < 120,
+    `${left} / ${right}`,
+  );
+
+  const has = (opts: { depth?: boolean }) => {
+    const c = document.createElement("canvas");
+    const d = createRenderer(c, { backend: "webgl2", ...opts });
+    const raw = d.raw;
+    const bits = raw.kind === "webgl2" ? (raw.gl.getParameter(raw.gl.DEPTH_BITS) as number) : -1;
+    d.dispose();
+    if (raw.kind === "webgl2") raw.gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return bits;
+  };
+  const none = has({});
+  const some = has({ depth: true });
+  check("the canvas has no depth buffer unless depth: true asks for one", none === 0 && some >= 16, `${none} bits / ${some} bits`);
 }
 
 (window as unknown as { __checks: unknown }).__checks = results;

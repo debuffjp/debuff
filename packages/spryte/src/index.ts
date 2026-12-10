@@ -2,6 +2,7 @@ export type { BlendMode, ClipRect, Matrix, RawContext, TextureSource } from "./b
 export { BitmapFont, type BitmapFontOptions, type Glyph } from "./bitmap-font.js";
 export { type Color, rgbaToCss, toRGBA } from "./color.js";
 export type { SpritesEach } from "./copies.js";
+export { type DepthMode, type DepthOptions, depth } from "./depth.js";
 export {
   Draw,
   type Frame,

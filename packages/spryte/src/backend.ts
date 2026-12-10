@@ -17,6 +17,12 @@ export function pixel(v: number): number {
  */
 export type BlendMode = "normal" | "add" | "multiply" | "screen" | "erase";
 
+/**
+ * Experimental (`depth()`): how drawing meets the depth buffer. `opaque` writes depth with blending off, `cutout`
+ * also discards pixels below alpha 0.5, `blend` tests depth without writing it and blends as usual.
+ */
+export type DepthMode = "opaque" | "cutout" | "blend";
+
 export interface ClipRect {
   x: number;
   y: number;
@@ -165,6 +171,8 @@ export interface Backend {
   ): void;
   /** `mask` (internal, for `mask()`) keeps what's there in proportion to the source's alpha. */
   setBlend(mode: BlendMode | "mask"): void;
+  /** Experimental (`depth()`): depth test and write for what follows, or null for none. WebGL2 only. */
+  setDepth?(mode: DepthMode | null, lo: number, hi: number): void;
   /**
    * Send drawing to `target` (null: the canvas). `clear` (0xRRGGBBAA) clears it first; null keeps what's there.
    * `width, height` are the logical size of the destination: the canvas's logical size, or for a target its pixel

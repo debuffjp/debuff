@@ -2,6 +2,7 @@ import {
   type Backend,
   type BlendMode,
   type ClipRect,
+  type DepthMode,
   type ExternalContext,
   type Matrix,
   pixel,
@@ -179,6 +180,11 @@ void main() {
   outColor = vec4(mix(t.rgb, vec3(t.a), u_flash), t.a);
 }`;
 
+/** Experimental `depth()` helpers for custom shaders, as no-ops: what they compile to outside a depth block. */
+const NO_DEPTH = `highp float spryte_depth() { return 0.0; }
+void spryte_setDepth(highp float d) {}
+`;
+
 /** The fragment stage around a custom `effect()` when it runs on per-copy sprites: one texture, flash uniform. */
 const EACH_FRAG_HEADER = `#version 300 es
 precision mediump float;
@@ -194,7 +200,7 @@ in highp float v_user;
 float user() { return v_user; }
 in highp float v_user2;
 float user2() { return v_user2; }
-`;
+${NO_DEPTH}`;
 
 const EACH_FRAG_MAIN = `
 void main() {
@@ -396,9 +402,42 @@ void main() {
   v_user = a_user;
   v_local = a_corner;`,
 );
-const CUSTOM_FRAG_HEADER = `${FRAG_BASE}in highp vec2 v_user;
+const CUSTOM_USER = `in highp vec2 v_user;
 float user() { return v_user.x; }
 float user2() { return v_user.y; }
+`;
+const CUSTOM_FRAG_HEADER = `${FRAG_BASE}${CUSTOM_USER}${NO_DEPTH}`;
+
+/** Experimental (`depth()`): where depth programs read each sprite's depth, in the block's range units. */
+const DEPTH_LOC = 10;
+
+/**
+ * A batch vertex stage with per-sprite depth: `a_depth` from the block's range [lo, hi] into z, larger nearer.
+ * `invariant`: programs that compute the same position must agree to the bit, or equal depths flicker (WebKit
+ * bug 293683, iOS 18, where fast maths gave two programs different results).
+ */
+function depthVert(vs: string): string {
+  return vs
+    .replace(
+      "void main() {",
+      `layout(location=${DEPTH_LOC}) in highp float a_depth;
+uniform highp vec2 u_depth; // lo, 1 / (hi - lo)
+out highp float v_depth;
+invariant gl_Position;
+void main() {
+  v_depth = a_depth;`,
+    )
+    .replace(
+      "gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);",
+      "gl_Position = vec4(clip.x, -clip.y, 1.0 - 2.0 * clamp((a_depth - u_depth.x) * u_depth.y, 0.0, 1.0), 1.0);",
+    );
+}
+
+/** What a custom shader inside `depth()` can call: the sprite's depth, and setting this pixel's own. */
+const DEPTH_HELPERS = `in highp float v_depth;
+uniform highp vec2 u_depth;
+highp float spryte_depth() { return v_depth; }
+void spryte_setDepth(highp float d) { gl_FragDepth = 1.0 - clamp((d - u_depth.x) * u_depth.y, 0.0, 1.0); }
 `;
 
 // Flash: push colour toward white while keeping alpha (premultiplied).
@@ -409,6 +448,9 @@ void main() {
 }`;
 
 const FRAG = `${FRAG_HEADER}vec4 effect(vec4 color, highp vec2 uv) { return source(uv) * color; }${FRAG_MAIN}`;
+
+/** `FRAG_MAIN` for `depth()`'s cutout mode: pixels below half alpha are dropped, so they neither draw nor hide. */
+const CUT_MAIN = FRAG_MAIN.replace("vec4 t = effect(v_color, v_uv);", "vec4 t = effect(v_color, v_uv);\n  if (t.a < 0.5) discard;");
 
 /** Linear mode's last pass: the sRGB framebuffer onto the canvas, one full-screen quad. */
 const PRESENT_VERT = `#version 300 es
@@ -467,6 +509,16 @@ interface BatchProgram extends ProgramInfo {
   mt: WebGLUniformLocation | null;
   snapok: WebGLUniformLocation | null;
   texinfo: WebGLUniformLocation | null;
+  /** Depth programs only: `u_depth`, and the range last uploaded to it. */
+  depthAt?: WebGLUniformLocation | null;
+  depthLo?: number;
+  depthScale?: number;
+}
+
+/** A depth variant of a program: without discard (`opaque`, `blend`) and with it (`cutout`). */
+interface DepthVariants<P> {
+  plain?: P;
+  cut?: P;
 }
 
 /** A layer's GPU copy for one context: one static instance buffer per run of up to `UNITS` images. */
@@ -519,6 +571,20 @@ export class WebGL2Backend implements Backend {
   private userBuffer: WebGLBuffer | undefined;
   /** A sprite in the pending batch set user values, so the batch uploads them. */
   private userUsed = false;
+  /** A custom shader or a depth block is on, so sprites carry more than the instance: `extrasOf` stores it. */
+  private extras = false;
+  /** Experimental `depth()`: the mode drawing is in (null: none), its range, and each pending instance's depth. */
+  private depthMode: DepthMode | null = null;
+  private depthLo = 0;
+  private depthHi = 1;
+  private depthData: Float32Array | undefined;
+  private depthBuffer: WebGLBuffer | undefined;
+  private depthMain: DepthVariants<BatchProgram> = {};
+  private readonly depthCustoms = new Map<Shader, DepthVariants<CustomProgram>>();
+  /** The canvas has a depth buffer (`createRenderer`'s `depth` option). */
+  private hasDepth = false;
+  /** False where the host owns the depth buffer (shared mode). */
+  protected readonly depthAllowed: boolean = true;
   // GPU objects are recreated after a context loss, so they are not readonly.
   private instanceBuffer!: WebGLBuffer;
   private readonly textures = new Map<TextureSource, CachedTexture>();
@@ -669,6 +735,12 @@ export class WebGL2Backend implements Backend {
     this.main = batchProgram(gl, program);
     this.active = this.main;
     this.shader = null;
+    this.hasDepth = gl.getContextAttributes?.()?.depth === true;
+    this.depthMode = null;
+    this.extras = false;
+    this.depthMain = {};
+    this.depthCustoms.clear();
+    this.depthBuffer = undefined;
     gl.useProgram(program);
     gl.uniform1iv(
       gl.getUniformLocation(program, "u_tex"),
@@ -734,20 +806,138 @@ export class WebGL2Backend implements Backend {
     }
     this.target = null;
     this.bindOutput();
+    // A frame that threw inside depth() left its depth state on.
+    if (this.depthMode) this.depthOff();
     if (this.active !== this.main) this.setShader(null);
     this.viewW = width;
     this.viewH = height;
-    if (clear !== null) this.clearTo(clear);
+    const depth = this.ownDepth && !this.linearOut;
+    if (clear !== null) this.clearTo(clear, depth);
+    else if (depth) this.gl.clear(this.gl.DEPTH_BUFFER_BIT);
     this.submitted = 0;
   }
 
-  /** Clear the bound destination. The canvas is premultiplied, so a see-through clear colour is premultiplied too. */
-  private clearTo(clear: number): void {
+  /**
+   * Clear the bound destination. The canvas is premultiplied, so a see-through clear colour is premultiplied too.
+   * `depth` clears the depth buffer in the same call, which tile GPUs turn into a cheap load action.
+   */
+  private clearTo(clear: number, depth = false): void {
     const gl = this.gl;
     const a = (clear & 0xff) / 255;
     const ch = this.linearOut ? byteToLinear : (b: number) => b / 255;
     gl.clearColor(ch(clear >>> 24) * a, ch((clear >>> 16) & 0xff) * a, ch((clear >>> 8) & 0xff) * a, a);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.clear(depth ? gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT : gl.COLOR_BUFFER_BIT);
+  }
+
+  /** The canvas has a depth buffer spryte may use: asked for, and not a host engine's. */
+  private get ownDepth(): boolean {
+    return this.hasDepth && this.depthAllowed;
+  }
+
+  /**
+   * Experimental (`depth()`): test and write depth for what follows. Compiles the mode's program first, so a
+   * custom shader that fails to compile throws before any state changes.
+   */
+  setDepth(mode: DepthMode | null, lo: number, hi: number): void {
+    if (mode === this.depthMode && lo === this.depthLo && hi === this.depthHi) return;
+    if (mode && !this.ownDepth)
+      throw new Error(
+        this.depthAllowed
+          ? "spryte: depth() needs a depth buffer: createRenderer(canvas, { depth: true })"
+          : "spryte: depth() isn't available in shared mode: the host engine owns the depth buffer",
+      );
+    if (mode && (this.target || this.linearOut))
+      throw new Error("spryte: depth() draws to the canvas only for now: not into render targets or under blendSpace linear");
+    if (mode && !(hi > lo)) throw new Error(`spryte: depth()'s range must run from low to high, got [${lo}, ${hi}]`);
+    if (!mode) {
+      this.depthOff();
+      return;
+    }
+    if (this.lost) return;
+    // The pending batch draws with the program bound now; compiling the next one binds it.
+    this.flush();
+    const gl = this.gl;
+    let next: BatchProgram;
+    try {
+      next = this.programFor(this.shader, mode);
+      if (this.shader) this.checkAll(this.shader, next as CustomProgram, this.target);
+    } catch (e) {
+      gl.useProgram(this.active.program);
+      throw e;
+    }
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(mode !== "blend");
+    if (mode === "blend") gl.enable(gl.BLEND);
+    else gl.disable(gl.BLEND);
+    if (!this.depthData) this.depthData = new Float32Array(this.capacity).fill(lo);
+    else if (lo !== this.depthLo) this.depthData.fill(lo);
+    this.depthMode = mode;
+    this.depthLo = lo;
+    this.depthHi = hi;
+    this.extras = true;
+    this.active = next;
+    gl.useProgram(next.program);
+  }
+
+  /** Leave depth mode: depth test off, depth writes on (so the next clear clears), blending back on. */
+  private depthOff(): void {
+    if (!this.depthMode) return;
+    this.flush();
+    this.depthMode = null;
+    this.extras = this.shader !== null;
+    if (this.lost) return;
+    const gl = this.gl;
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.enable(gl.BLEND);
+    this.active = this.programFor(this.shader, null);
+    gl.useProgram(this.active.program);
+  }
+
+  /** The program for drawing with `shader` (null: the built-in one) in depth `mode` (null: none). */
+  private programFor(shader: Shader | null, mode: DepthMode | null): BatchProgram {
+    if (!mode) return shader ? this.custom(shader) : this.main;
+    const key = mode === "cutout" ? "cut" : "plain";
+    const main = key === "cut" ? CUT_MAIN : FRAG_MAIN;
+    if (!shader) {
+      this.depthMain[key] ??= this.depthProgram(
+        VERT,
+        `${FRAG_HEADER}vec4 effect(vec4 color, highp vec2 uv) { return source(uv) * color; }${main}`,
+      );
+      return this.depthMain[key];
+    }
+    let set = this.depthCustoms.get(shader);
+    if (!set) {
+      set = {};
+      this.depthCustoms.set(shader, set);
+    }
+    if (!set[key]) {
+      const p = this.depthProgram(
+        CUSTOM_VERT,
+        `${FRAG_BASE}${CUSTOM_USER}${DEPTH_HELPERS}#line 1\n${shader.source}\n${main}`,
+        "custom shader",
+      );
+      set[key] = { ...p, slots: this.slotsOf(p.program) };
+    }
+    return set[key];
+  }
+
+  /** Link a depth variant of a batch program and point its samplers at the batch's units. Leaves it bound. */
+  private depthProgram(vs: string, fs: string, label?: string): BatchProgram {
+    const gl = this.gl;
+    const program = link(gl, depthVert(vs), fs, label);
+    gl.useProgram(program);
+    gl.uniform1iv(
+      gl.getUniformLocation(program, "u_tex"),
+      Array.from({ length: UNITS }, (_, i) => i),
+    );
+    return {
+      ...batchProgram(gl, program),
+      depthAt: gl.getUniformLocation(program, "u_depth"),
+      depthLo: Number.NaN,
+      depthScale: Number.NaN,
+    };
   }
 
   /** True under `blendSpace: "linear"`: drawing goes to an sRGB framebuffer and `end()` copies it to the canvas. */
@@ -916,7 +1106,13 @@ export class WebGL2Backend implements Backend {
         m[5] === bm[5];
       this.bver = ver;
     }
+    if (this.extras) this.extrasOf(o);
+  }
+
+  /** What the instance just written carries besides the instance format: user values, and its depth in a block. */
+  private extrasOf(o: SpriteDrawOptions): void {
     if (this.shader) this.userOf(o);
+    if (this.depthMode && this.depthData && o.depth !== undefined && !this.lost && this.count > 0) this.depthData[this.count - 1] = o.depth;
   }
 
   /** Store `o.user` and `o.user2`, when set, for the instance just written under a custom shader. */
@@ -934,6 +1130,8 @@ export class WebGL2Backend implements Backend {
 
   replay(layer: Layer, m: Matrix): boolean {
     if (this.lost) return true;
+    // Layer buffers carry no depth yet: inside depth(), the layer's sprites draw one by one with theirs.
+    if (this.depthMode) return false;
     let built = this.layers.get(layer);
     if (!built) {
       const fresh = this.buildLayer(layer);
@@ -1256,6 +1454,7 @@ export class WebGL2Backend implements Backend {
   }
 
   copies(c: CopySpec): void {
+    if (this.depthMode) throw new Error("spryte: draw.sprites() inside depth() isn't supported yet");
     if (this.lost || c.count <= 0) return;
     if (c.mixed) {
       // Frames across images need the sprite program's texture units: one quad per copy.
@@ -1411,6 +1610,9 @@ export class WebGL2Backend implements Backend {
 
   end(): void {
     this.flush();
+    if (this.depthMode) this.depthOff();
+    // Nothing reads the depth buffer after the frame: tile GPUs can skip writing it back to memory.
+    if (this.ownDepth && !this.lost && !this.target && !this.linearOut) this.gl.invalidateFramebuffer(this.gl.FRAMEBUFFER, [this.gl.DEPTH]);
     this.gl.disable(this.gl.SCISSOR_TEST);
     if (this.linearOut && !this.lost) this.presentOut();
   }
@@ -1470,6 +1672,9 @@ export class WebGL2Backend implements Backend {
       gl.deleteBuffer(this.quadBuffer);
       gl.deleteVertexArray(this.vao);
       gl.deleteProgram(this.main.program);
+      for (const p of [this.depthMain.plain, this.depthMain.cut]) if (p) gl.deleteProgram(p.program);
+      for (const { plain, cut } of this.depthCustoms.values()) for (const p of [plain, cut]) if (p) gl.deleteProgram(p.program);
+      if (this.depthBuffer) gl.deleteBuffer(this.depthBuffer);
       for (const custom of this.customs.values()) gl.deleteProgram(custom.program);
       for (const custom of this.eachCustoms.values()) gl.deleteProgram(custom.program);
       for (const { fbo } of this.targets.values()) gl.deleteFramebuffer(fbo);
@@ -1498,7 +1703,7 @@ export class WebGL2Backend implements Backend {
     if (shader === this.shader) return;
     this.flush();
     // Compile before changing any state: a shader that fails to compile throws and leaves the renderer as it was.
-    const next = this.lost ? null : shader ? this.custom(shader) : this.main;
+    const next = this.lost ? null : this.programFor(shader, this.depthMode);
     // Values set before the shader was compiled are checked now, also before any state changes.
     if (shader && next)
       try {
@@ -1509,6 +1714,7 @@ export class WebGL2Backend implements Backend {
       }
     if (this.shader) this.shader.onChange = undefined;
     this.shader = shader;
+    this.extras = shader !== null || this.depthMode !== null;
     if (!next) return;
     this.active = next;
     this.gl.useProgram(next.program);
@@ -1527,6 +1733,7 @@ export class WebGL2Backend implements Backend {
   }
 
   setTarget(target: RenderTarget | null, clear: number | null, width: number, height: number): void {
+    if (target && this.depthMode) throw new Error("spryte: depth() can't draw into render targets yet (into(), mask(), filter())");
     if (this.lost) {
       this.target = target;
       return;
@@ -1812,6 +2019,7 @@ export class WebGL2Backend implements Backend {
     if (this.lost || this.count === 0) {
       if (this.userUsed) this.userData?.fill(0);
       this.userUsed = false;
+      if (this.depthMode) this.depthData?.fill(this.depthLo, 0, this.count);
       this.count = 0;
       this.unitCount = 0;
       this.armed = false;
@@ -1852,11 +2060,29 @@ export class WebGL2Backend implements Backend {
       gl.enableVertexAttribArray(USER_LOC);
       // Disabled, the attribute reads the context-wide constant, which other programs on this context may have set.
     } else if (this.shader) gl.vertexAttrib2f(USER_LOC, 0, 0);
+    const depth = this.depthMode ? this.depthData : undefined;
+    if (depth) {
+      const scale = 1 / (this.depthHi - this.depthLo);
+      if (p.depthLo !== this.depthLo || p.depthScale !== scale) {
+        gl.uniform2f(p.depthAt ?? null, this.depthLo, scale);
+        p.depthLo = this.depthLo;
+        p.depthScale = scale;
+      }
+      this.depthBuffer ??= this.createDepthBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.depthBuffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, depth, 0, this.count);
+      gl.enableVertexAttribArray(DEPTH_LOC);
+    }
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
     if (user) {
       gl.disableVertexAttribArray(USER_LOC);
       user.fill(0, 0, this.count * 2);
       this.userUsed = false;
+    }
+    if (depth) {
+      gl.disableVertexAttribArray(DEPTH_LOC);
+      // Instances that don't set a depth (rects, text) sit at the far end of the range.
+      depth.fill(this.depthLo, 0, this.count);
     }
     this.submitted++;
     this.count = 0;
@@ -1873,6 +2099,18 @@ export class WebGL2Backend implements Backend {
     gl.bufferData(gl.ARRAY_BUFFER, this.capacity * 8, gl.DYNAMIC_DRAW);
     gl.vertexAttribPointer(USER_LOC, 2, gl.FLOAT, false, 0, 0);
     gl.vertexAttribDivisor(USER_LOC, 1);
+    return b;
+  }
+
+  /** The buffer behind `DEPTH_LOC` in the batch VAO, which must be bound. */
+  private createDepthBuffer(): WebGLBuffer {
+    const gl = this.gl;
+    const b = gl.createBuffer();
+    if (!b) throw new Error("WebGL2: could not create instance buffer");
+    gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, this.capacity * 4, gl.DYNAMIC_DRAW);
+    gl.vertexAttribPointer(DEPTH_LOC, 1, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribDivisor(DEPTH_LOC, 1);
     return b;
   }
 
