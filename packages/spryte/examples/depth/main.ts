@@ -267,6 +267,10 @@ function drawScene(draw: Draw, s: Scene, v: Variant, w: number, h: number): void
 }
 
 // ---- running and timing --------------------------------------------------------------------------------
+//
+// The question is what depth costs the GPU, so the load has to be the GPU's. The box count stays modest (the
+// JavaScript per frame stays small) and the canvas renders at a multiple of the screen's resolution, raised until
+// "today" misses the display's refresh: every variant then runs with the GPU as the bottleneck.
 
 const stage = document.getElementById("stage") as HTMLDivElement;
 const status = document.getElementById("status") as HTMLDivElement;
@@ -275,40 +279,66 @@ const env = document.getElementById("env") as HTMLPreElement;
 const pick = document.getElementById("variant") as HTMLSelectElement;
 pick.innerHTML = VARIANTS.map((v) => `<option value="${v}">${v}: ${NOTES[v]}</option>`).join("");
 
+const params = new URLSearchParams(location.search);
+const BOXES_AT = Number(params.get("n")) || 1500;
+
 let stop: (() => void) | undefined;
 let gpuName = "";
+let pixels = "";
 
 interface Stats {
   variant: Variant;
-  n: number;
   frame: number;
   p95: number;
   js: number;
   gpu: number | undefined;
   draws: number;
+  error?: string;
 }
 
 const median = (a: number[]) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)] ?? Number.NaN;
 const p95 = (a: number[]) => [...a].sort((x, y) => x - y)[Math.floor(a.length * 0.95)] ?? Number.NaN;
 
-/** Show variant `v` with `n` boxes; with `seconds`, time it after a one-second warm-up and resolve the stats. */
-function show(v: Variant, n: number, seconds = 0): Promise<Stats> {
+/**
+ * Show variant `v` with `n` boxes, the canvas at `res` times the screen's resolution. With `seconds`, time it after
+ * a one-second warm-up and resolve the stats; a failure resolves with its message instead of stopping the run.
+ */
+function show(v: Variant, n: number, seconds = 0, res = 1): Promise<Stats> {
   stop?.();
   stage.replaceChildren();
   const el = document.createElement("canvas");
   stage.append(el);
-  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const dpr = Math.min(window.devicePixelRatio || 1, 3) * res;
   el.width = Math.round(stage.clientWidth * dpr);
   el.height = Math.round(stage.clientHeight * dpr);
-  const draw = createRenderer(el, { smooth: false, depth: v !== "today", backend: "webgl2" });
-  draw.resize(el.width, el.height);
+  const failed = (e: unknown): Stats => ({
+    variant: v,
+    frame: Number.NaN,
+    p95: Number.NaN,
+    js: Number.NaN,
+    gpu: undefined,
+    draws: 0,
+    error: e instanceof Error ? e.message : String(e),
+  });
+  let draw: Draw;
+  try {
+    draw = createRenderer(el, { smooth: false, depth: v !== "today", backend: "webgl2" });
+  } catch (e) {
+    return Promise.resolve(failed(e));
+  }
   const gl = draw.raw.kind === "webgl2" ? draw.raw.gl : undefined;
+  // The browser may give a smaller drawing buffer than asked for: draw at what it gave.
+  const bw = gl?.drawingBufferWidth ?? el.width;
+  const bh = gl?.drawingBufferHeight ?? el.height;
+  draw.resize(bw, bh);
+  pixels = `${bw} x ${bh}`;
   const info = gl?.getExtension("WEBGL_debug_renderer_info");
   if (gl) gpuName = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : String(gl.getParameter(gl.RENDERER));
   const timer = gpuTimer(draw);
   const scene = makeScene(n);
-  const w = el.width / dpr;
-  const h = el.height / dpr;
+  const scale = bw / stage.clientWidth;
+  const w = bw / scale;
+  const h = bh / scale;
   const frames: number[] = [];
   const js: number[] = [];
   const gpus: number[] = [];
@@ -317,40 +347,52 @@ function show(v: Variant, n: number, seconds = 0): Promise<Stats> {
   const start = last;
   let raf = 0;
   return new Promise((resolve) => {
+    let done = false;
     const finish = () => {
+      if (done) return;
+      done = true;
       cancelAnimationFrame(raf);
       timer.dispose();
       draw.dispose();
+      // Free the context now: browsers cap live WebGL contexts, and each run makes a new one.
+      gl?.getExtension("WEBGL_lose_context")?.loseContext();
     };
-    stop = finish;
+    stop = () => {
+      finish();
+      resolve(failed("stopped"));
+    };
     const frame = (now: number) => {
       raf = requestAnimationFrame(frame);
-      const dt = Math.min(0.05, (now - last) / 1000);
-      const t0 = performance.now();
-      step(scene, dt);
-      timer.begin();
-      draw.begin("#10161c", w, h, dpr);
-      drawScene(draw, scene, v, w, h);
-      draws = draw.drawCalls;
-      draw.end();
-      timer.end();
-      const spent = performance.now() - t0;
-      if (seconds > 0 && now - start > 1000) {
-        frames.push(now - last);
-        js.push(spent);
-        if (timer.ms !== undefined) gpus.push(timer.ms);
-        if (now - start > 1000 + seconds * 1000) {
-          finish();
-          resolve({
-            variant: v,
-            n,
-            frame: median(frames),
-            p95: p95(frames),
-            js: median(js),
-            gpu: gpus.length ? median(gpus) : undefined,
-            draws,
-          });
+      try {
+        const dt = Math.min(0.05, (now - last) / 1000);
+        const t0 = performance.now();
+        step(scene, dt);
+        timer.begin();
+        draw.begin("#10161c", w, h, scale);
+        drawScene(draw, scene, v, w, h);
+        draws = draw.drawCalls;
+        draw.end();
+        timer.end();
+        const spent = performance.now() - t0;
+        if (seconds > 0 && now - start > 1000) {
+          frames.push(now - last);
+          js.push(spent);
+          if (timer.ms !== undefined) gpus.push(timer.ms);
+          if (now - start > 1000 + seconds * 1000) {
+            finish();
+            resolve({
+              variant: v,
+              frame: median(frames),
+              p95: p95(frames),
+              js: median(js),
+              gpu: gpus.length ? median(gpus) : undefined,
+              draws,
+            });
+          }
         }
+      } catch (e) {
+        finish();
+        resolve(failed(e));
       }
       last = now;
     };
@@ -359,47 +401,65 @@ function show(v: Variant, n: number, seconds = 0): Promise<Stats> {
 }
 
 const results: Stats[] = [];
+let resolution = 1;
 const fmt = (x: number | undefined) => (x === undefined || Number.isNaN(x) ? "–" : x.toFixed(2));
+const row = (r: Stats) => [r.variant, fmt(r.frame), fmt(r.p95), fmt(r.js), fmt(r.gpu), String(r.draws), r.error ?? ""];
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 function render(): void {
   table.innerHTML =
-    "<tr><th>variant</th><th>frame ms</th><th>p95</th><th>JS ms</th><th>GPU ms</th><th>draws</th></tr>" +
+    "<tr><th>variant</th><th>frame ms</th><th>p95</th><th>JS ms</th><th>GPU ms</th><th>draws</th><th>error</th></tr>" +
     results
       .map(
         (r) =>
-          `<tr><td>${r.variant}</td><td>${fmt(r.frame)}</td><td>${fmt(r.p95)}</td><td>${fmt(r.js)}</td><td>${fmt(r.gpu)}</td><td>${r.draws}</td></tr>`,
+          `<tr>${row(r)
+            .map((c) => `<td>${esc(c)}</td>`)
+            .join("")}</tr>`,
       )
       .join("");
-  const dpr = Math.min(window.devicePixelRatio || 1, 3);
-  env.textContent = `${navigator.userAgent}\nGPU: ${gpuName}\ncanvas ${Math.round(stage.clientWidth * dpr)} x ${Math.round(stage.clientHeight * dpr)}, DPR ${dpr}, boxes ${results[0]?.n ?? "–"}`;
+  env.textContent = `${navigator.userAgent}\nGPU: ${gpuName}\nbuffer ${pixels} (${resolution}x the screen's resolution), DPR ${window.devicePixelRatio}, boxes ${BOXES_AT}`;
 }
 
-/** Double the boxes until "today" misses the display's refresh by a third, so every variant runs loaded. */
+/** Raise the resolution until "today" misses the display's refresh by a third, or until 3x. */
 async function calibrate(): Promise<number> {
   const idle = await show("today", 50, 1);
-  let n = 500;
-  for (;;) {
-    status.textContent = `Finding a load this device can't hold at full rate: ${n} boxes…`;
-    const r = await show("today", n, 1.5);
-    if (r.frame > idle.frame * 1.33 || n >= 64_000) return n;
-    n *= 2;
+  if (idle.error) throw new Error(idle.error);
+  for (const res of [1, 1.5, 2, 2.5, 3]) {
+    status.textContent = `Finding a GPU load this device can't hold at full rate: ${res}x resolution…`;
+    const r = await show("today", BOXES_AT, 1.5, res);
+    if (r.error) throw new Error(r.error);
+    if (r.frame > idle.frame * 1.33 || res === 3) return res;
   }
+  return 3;
 }
 
+let running = false;
 async function runAll(): Promise<void> {
+  if (running) return;
+  running = true;
   results.length = 0;
-  const forced = Number(new URLSearchParams(location.search).get("n"));
-  const n = forced > 0 ? forced : await calibrate();
-  // Two rounds, interleaved, keeping each variant's faster run: thermal drift hits all of them alike.
-  for (let round = 0; round < 2; round++)
-    for (const v of VARIANTS) {
-      status.textContent = `Round ${round + 1} of 2: ${v} with ${n} boxes…`;
-      const r = await show(v, n, 4);
-      const prev = results.find((x) => x.variant === v);
-      if (!prev) results.push(r);
-      else if (r.frame < prev.frame || (r.frame === prev.frame && r.js < prev.js)) results[results.indexOf(prev)] = r;
-      render();
-    }
-  status.textContent = `Done. Copy the results and send them back. Lower is better; "today" is the baseline.`;
+  try {
+    const forced = Number(params.get("res"));
+    resolution = forced > 0 ? forced : await calibrate();
+    // Two rounds, interleaved, keeping each variant's faster run: thermal drift hits all of them alike.
+    let i = 0;
+    for (let round = 0; round < 2; round++)
+      for (const v of VARIANTS) {
+        i++;
+        status.textContent = `Run ${i} of ${2 * VARIANTS.length}: ${v}. Keep the screen on; wait for "Done".`;
+        const r = await show(v, BOXES_AT, 4, resolution);
+        const prev = results.find((x) => x.variant === v);
+        if (!prev) results.push(r);
+        else if (!r.error && (prev.error || r.frame < prev.frame || (r.frame === prev.frame && r.js < prev.js)))
+          results[results.indexOf(prev)] = r;
+        render();
+      }
+    status.textContent = `Done. Copy the results and send them back. Lower is better; "today" is the baseline.`;
+  } catch (e) {
+    status.textContent = `Stopped: ${e instanceof Error ? e.message : String(e)}. Copy what's there and send it back.`;
+    render();
+  } finally {
+    running = false;
+  }
   void show(pick.value as Variant, 300);
 }
 
@@ -407,8 +467,9 @@ pick.addEventListener("change", () => void show(pick.value as Variant, 300));
 (document.getElementById("run") as HTMLButtonElement).addEventListener("click", () => void runAll());
 (document.getElementById("copy") as HTMLButtonElement).addEventListener("click", async () => {
   const text = [
-    ["variant", "frame ms", "p95", "JS ms", "GPU ms", "draws"].join("\t"),
-    ...results.map((r) => [r.variant, fmt(r.frame), fmt(r.p95), fmt(r.js), fmt(r.gpu), r.draws].join("\t")),
+    ["variant", "frame ms", "p95", "JS ms", "GPU ms", "draws", "error"].join("\t"),
+    ...results.map((r) => row(r).join("\t")),
+    status.textContent,
     env.textContent,
   ].join("\n");
   try {
