@@ -1,6 +1,6 @@
 # ADR 0020: Depth modes in spryte, opt-in and off the common path
 
-- Status: proposed (for Greg to agree before any of it is built)
+- Status: accepted (Greg agreed to every proposal on 2026-12-10)
 - Date: 2026-12-10
 - Related: ADR 0013 (spryte), ADR 0018 (sprite pool), debuffjp/debuff#132 (no depth buffer unless asked), #134 (fresh storage per batch), #133 (the depth spike, not for merging)
 
@@ -39,7 +39,7 @@ What the numbers say and don't:
 
 ## Decision
 
-Add opt-in depth to spryte as below. Each decision gives the alternatives considered. The ones marked **Greg's call** are proposals the spike doesn't settle.
+Add opt-in depth to spryte as below. Each decision gives the alternatives considered. The ones marked **Greg's call** were proposals the spike didn't settle; Greg agreed to each (see the last section).
 
 ### 1. An imported block, not a `Draw` method
 
@@ -188,11 +188,13 @@ Step 3, depth textures on targets and drawing them back (decision 6), plus the b
 - On Canvas 2D a depth scene draws in call order, so it can look wrong where the game relied on depth.
 - spryte owns a second family of programs (plain, discard and frag-depth variants per custom shader), each of which needs pixel checks on real GPUs.
 
-## Open questions for Greg
+## Questions settled with Greg
 
-1. Import (`depth(draw, ...)`) or method (`draw.withDepth(...)`)? (Decision 1.)
-2. The `depth()` shader function's signature. (Decision 4.)
-3. `depthBits: 16` on targets. (Decision 6.)
-4. A block `at` for shapes and text, or a fixed far end. (Decision 7.)
-5. `mask()` and `filter()` composited inside a block, or refused until a game asks. (Decision 7.)
-6. The depth code installed by `depth()`, or kept in the backend at 1.8 kB. (Decision 11.)
+Greg agreed to the proposed answer to each, on 2026-12-10:
+
+1. An import, `depth(draw, ...)`, not a `draw.withDepth(...)` method. (Decision 1.)
+2. The shader function is `highp float depth(highp float d, highp vec2 uv)`. (Decision 4.)
+3. Targets get `depthBits: 16` as an option; 24 bits is the default. (Decision 6.)
+4. Shapes, lines, text and `mesh` take the block's `at`, which defaults to the far end. (Decision 7.)
+5. `mask()` and `filter()` inside a block composite as one quad at `at`, tested and not written; `depth()` inside them throws. (Decision 7.)
+6. The depth code is installed by `depth()`, with the 150-byte gate. (Decision 11.)
