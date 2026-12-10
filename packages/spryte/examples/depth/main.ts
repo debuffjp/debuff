@@ -4,15 +4,17 @@
 // variants draw in spawn order and let the depth buffer decide what's in front: opaque ground, cutout boxes
 // and walkers (discard below alpha 0.5), then translucent glass that is tested but not written. "perpixel"
 // gives boxes exact per-pixel depth from a custom shader writing gl_FragDepth. "interleaved" switches mode
-// around every glass pane instead of grouping them. "unused" is today with a depth buffer nobody reads, and
+// around every glass pane instead of grouping them, and "flushes" breaks today's batch as often with blend switches
+// and no depth, to tell the cost of depth state from the cost of batch breaks. "unused" is today with a depth buffer nobody reads, and
 // "nodiscard" draws the cutouts without discard: it looks wrong on purpose and only isolates discard's cost.
 import { createRenderer, type Draw, depth, gpuTimer, Shader, spriteOptions } from "spryte";
 
-type Variant = "today" | "unused" | "depth" | "perpixel" | "interleaved" | "nodiscard";
-const VARIANTS: Variant[] = ["today", "unused", "depth", "perpixel", "interleaved", "nodiscard"];
+type Variant = "today" | "unused" | "flushes" | "depth" | "perpixel" | "interleaved" | "nodiscard";
+const VARIANTS: Variant[] = ["today", "unused", "flushes", "depth", "perpixel", "interleaved", "nodiscard"];
 const NOTES: Record<Variant, string> = {
   today: "CPU sort, blend all, no depth buffer",
   unused: "today + an unused depth buffer",
+  flushes: "today + a blend switch around each pane (no depth)",
   depth: "depth: opaque, cutout, blend; no sort",
   perpixel: "depth + per-pixel box depth (gl_FragDepth)",
   interleaved: "depth, mode switch around each pane",
@@ -226,7 +228,7 @@ function drawScene(draw: Draw, s: Scene, v: Variant, w: number, h: number): void
   const nw = s.walkers.length / 4;
   const np = s.panes.length / 2;
 
-  if (v === "today" || v === "unused") {
+  if (v === "today" || v === "unused" || v === "flushes") {
     ground();
     sortKeys(s);
     draw.push();
@@ -234,7 +236,12 @@ function drawScene(draw: Draw, s: Scene, v: Variant, w: number, h: number): void
     for (const i of order) {
       if (i < nb) drawBox(draw, s, i);
       else if (i < nb + nw) drawWalker(draw, s, i - nb);
-      else drawPane(draw, s, i - nb - nw);
+      else if (v === "flushes") {
+        // As many batch breaks as "interleaved", with no depth involved: isolates what the breaks cost.
+        draw.blend("add");
+        drawPane(draw, s, i - nb - nw);
+        draw.blend("normal");
+      } else drawPane(draw, s, i - nb - nw);
     }
     draw.pop();
     return;
@@ -322,7 +329,7 @@ function show(v: Variant, n: number, seconds = 0, res = 1): Promise<Stats> {
   });
   let draw: Draw;
   try {
-    draw = createRenderer(el, { smooth: false, depth: v !== "today", backend: "webgl2" });
+    draw = createRenderer(el, { smooth: false, depth: v !== "today" && v !== "flushes", backend: "webgl2" });
   } catch (e) {
     return Promise.resolve(failed(e));
   }
@@ -377,7 +384,8 @@ function show(v: Variant, n: number, seconds = 0, res = 1): Promise<Stats> {
         if (seconds > 0 && now - start > 1000) {
           frames.push(now - last);
           js.push(spent);
-          if (timer.ms !== undefined) gpus.push(timer.ms);
+          // Software GPUs (SwiftShader) report nonsense timings: keep only what a frame could take.
+          if (timer.ms !== undefined && timer.ms < 1000) gpus.push(timer.ms);
           if (now - start > 1000 + seconds * 1000) {
             finish();
             resolve({
