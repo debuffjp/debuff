@@ -35,7 +35,7 @@ What the numbers say and don't:
 - Neither GPU saturated, even at 3x resolution. So depth, `discard` and `gl_FragDepth` cost nothing visible at this load. That isn't the same as free: under a fill-bound load, vendor guides say `discard` and `gl_FragDepth` lose early depth tests (Mali tests late, Adreno turns LRZ off for the draw, Apple treats both as punch-through).
 - The `flushes` and `interleaved` slowdowns weren't depth. Every batch rewrote the start of one instance buffer while earlier batches still read it. #134 uploads each batch into fresh storage (`bufferData`, `STREAM_DRAW`): 200 breaks on the Mali phone went from 252.8 to 16.8 ms, and on the iPhone from 24 to 17 ms (1x) and 33 to 17 ms (3x).
 - The sprite hot path didn't change: the only edit is `if (this.shader) this.userOf(o)` becoming `if (this.extras) this.extrasOf(o)`, and `WebGL2Backend.sprite` compiles to the same bytecode.
-- The bundle did change. Measured on 2026-12-10 (rolldown, minified, brotli quality 11, entry chunk), a game importing only `createRenderer` goes from 17,322 to 19,094 bytes (+1,772, about 10%), because the depth programs, GLSL and state sit in `WebGL2Backend`, which every WebGL2 game loads. `depth()` itself adds 159 bytes. Decision 11 fixes this.
+- The bundle did change. Measured on 2026-12-10 (rolldown, minified, brotli quality 11, entry chunk), a game importing only `createRenderer` goes from 17,322 to 18,559 bytes (+1,237, about 7%), because the depth programs, GLSL and state sit in `WebGL2Backend`, which every WebGL2 game loads. `depth()` itself adds 128 bytes. Decision 11 fixes this. (The first version of this ADR said +1,772 and 159: the spike was measured from a copy without its `package.json`, so `sideEffects: false` didn't apply and some unused code stayed in.)
 
 ## Decision
 
@@ -163,11 +163,11 @@ Proposal: 24 bits by default, and `depthBits: 16` on targets for big caches (**G
 
 ### 11. The depth code lives with `depth()`, not in the backend
 
-The spike's +1,772 bytes go back out of the common bundle. The depth programs, their GLSL, `setDepth` and the depth stream move to a module that `depth()` imports and installs into the backend on first use. `WebGL2Backend` keeps only what the hot path needs: the `extras` check, the per-instance depth store and a slot for the installed code.
+The spike's +1,237 bytes go back out of the common bundle. The depth programs, their GLSL, `setDepth` and the depth stream move to a module that `depth()` imports and installs into the backend on first use. `WebGL2Backend` keeps only what the hot path needs: the `extras` check, the per-instance depth store and a slot for the installed code.
 
 Gate: a game importing only `createRenderer` grows by at most 150 bytes brotli over `main`, measured as above.
 
-- Keeping it in the backend: simpler, and 10% more startup code for every game, against the roadmap's rule. (**Greg's call** if the installed-module shape turns out awkward in `WebGL2Backend`.)
+- Keeping it in the backend: simpler, and 7% more startup code for every game, against the roadmap's rule. (**Greg's call** if the installed-module shape turns out awkward in `WebGL2Backend`.)
 
 ## Plan
 
@@ -198,3 +198,5 @@ Greg agreed to the proposed answer to each, on 2026-12-10:
 4. Shapes, lines, text and `mesh` take the block's `at`, which defaults to the far end. (Decision 7.)
 5. `mask()` and `filter()` inside a block composite as one quad at `at`, tested and not written; `depth()` inside them throws. (Decision 7.)
 6. The depth code is installed by `depth()`, with the 150-byte gate. (Decision 11.)
+
+Update, 2026-12-10: step 2 is built on `feat/spryte-depth`. The depth code is a subclass of `WebGL2Backend` that the first `depth()` call swaps in as the renderer's prototype (see `docs/decisions.md`), and a game importing only `createRenderer` grows by 140 bytes.
