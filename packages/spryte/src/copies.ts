@@ -62,6 +62,11 @@ export interface SpritesEach {
    * Same rules as `user`. Experimental, added 2026-11-09.
    */
   user2?: ArrayLike<number> | number;
+  /**
+   * Inside a `depth()` block: how near each copy is, in the block's range units, larger nearer (since 0.18). Copies
+   * without it take `options.depth`, or the block's `at`. With `stride`, an offset into each record.
+   */
+  depth?: ArrayLike<number> | number;
 }
 
 /**
@@ -88,6 +93,8 @@ export interface CopySpec {
   /** Shared 0xRRGGBBAA (tint × alpha × global alpha). */
   color: number;
   flash: number;
+  /** `options.depth`: every copy's depth inside a `depth()` block, unless `each.depth` gives one per copy. */
+  depth: number | undefined;
   smooth: boolean;
   /** Pixel art under a rotation-free transform: copies whose own rotation is zero snap to whole pixels. */
   snap: boolean;

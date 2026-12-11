@@ -18,7 +18,7 @@ import type { ShapeBuffer } from "./shapes.js";
 import { RenderTarget, type TargetFormat } from "./target.js";
 
 /** Texture units sampled per batch. 8 is guaranteed on every WebGL2 implementation's fragment stage (min 16). */
-const UNITS = 8;
+export const UNITS = 8;
 
 /** Added to an instance's texture unit: a sprite (`SPRITE`), and one whose position is already whole pixels (`PLACED`). */
 const SPRITE = 16;
@@ -31,7 +31,7 @@ const SNAP = 64;
  * A sprite carries `draw.sprite`'s own values, and the vertex shader does the transform algebra under the
  * batch's transform (`u_linear`, `u_mt`), which saves the CPU a cos, a sin and a matrix product per sprite.
  */
-const VERT = `#version 300 es
+export const VERT = `#version 300 es
 layout(location=0) in vec2 a_corner;
 layout(location=1) in vec4 a_0;      // quad: a, c, e, b    sprite: x, y, rotation, scaleX
 layout(location=2) in vec4 a_1;      // quad: d, f, u0, v0  sprite: scaleY, originX, originY, flash
@@ -119,7 +119,7 @@ void main() {
  * Copies with per-copy scale, rotation and colour (`draw.sprites` with `each`). The same algebra as
  * `draw.sprite`, run per vertex; absent attributes read constant defaults (scale 1, rotation 0, white).
  */
-const EACH_VERT = `#version 300 es
+export const EACH_VERT = `#version 300 es
 layout(location=0) in vec2 a_corner;
 layout(location=1) in vec2 a_pos;
 layout(location=2) in float a_scale;
@@ -180,7 +180,7 @@ void main() {
 }`;
 
 /** The fragment stage around a custom `effect()` when it runs on per-copy sprites: one texture, flash uniform. */
-const EACH_FRAG_HEADER = `#version 300 es
+export const EACH_FRAG_HEADER = `#version 300 es
 precision mediump float;
 in highp vec2 v_uv;
 in vec4 v_color;
@@ -196,7 +196,7 @@ in highp float v_user2;
 float user2() { return v_user2; }
 `;
 
-const EACH_FRAG_MAIN = `
+export const EACH_FRAG_MAIN = `
 void main() {
   vec4 t = effect(v_color, v_uv);
   outColor = vec4(mix(t.rgb, vec3(t.a), u_flash), t.a);
@@ -207,7 +207,7 @@ void main() {
  * Sprites drawn while shapes are pending join the same batch as textured quads, so UI that alternates panels
  * and icons stays one draw call. The fragment stage is the sprite program's.
  */
-const SHAPE_VERT = `#version 300 es
+export const SHAPE_VERT = `#version 300 es
 layout(location=0) in vec4 a_posuv;   // x, y, u, v
 layout(location=1) in vec4 a_color;   // normalised RGBA
 layout(location=2) in vec4 a_extra;   // coverage, flash, texture unit / 255 (255: none)
@@ -227,24 +227,24 @@ void main() {
   v_unit = int(a_extra.z * 255.0 + 0.5);
 }`;
 
-interface ShapePipeline extends ProgramInfo {
+export interface ShapePipeline extends ProgramInfo {
   vao: WebGLVertexArrayObject;
   buffer: WebGLBuffer;
   indices: WebGLBuffer;
 }
 
 /** A per-copy program: the built-in one, or a custom shader's effect compiled against it. */
-interface EachProgram extends ProgramInfo {
+export interface EachProgram extends ProgramInfo {
   at: Record<"linear" | "mt" | "origin" | "scale" | "rot" | "color" | "flash" | "snap", WebGLUniformLocation | null>;
 }
 
-interface EachPipeline extends EachProgram {
+export interface EachPipeline extends EachProgram {
   vao: WebGLVertexArrayObject;
   /** Position, scale, rotation, colour and frame (uv + size), user and user2 buffers (attribute locations 1–4, 5–6, 7, 8). */
   buffers: WebGLBuffer[];
 }
 
-interface EachCustom extends EachProgram {
+export interface EachCustom extends EachProgram {
   slots: Map<string, Slot>;
 }
 
@@ -360,7 +360,7 @@ interface CopyPipeline extends ProgramInfo {
   snap: WebGLUniformLocation | null;
 }
 
-const FRAG_BASE = `#version 300 es
+export const FRAG_BASE = `#version 300 es
 precision mediump float;
 // highp: mediump is fp16 on many mobile GPUs, too coarse to address texels in atlases past ~1024 px.
 in highp vec2 v_uv;
@@ -380,7 +380,7 @@ in highp vec2 v_local;
 vec2 frameUv() { return v_local; }
 `;
 
-const FRAG_HEADER = `${FRAG_BASE}float user() { return 0.0; }
+export const FRAG_HEADER = `${FRAG_BASE}float user() { return 0.0; }
 float user2() { return 0.0; }
 `;
 
@@ -388,7 +388,7 @@ float user2() { return 0.0; }
 const USER_LOC = 9;
 
 /** `VERT` and `FRAG_HEADER` for a custom shader: `user()` and `user2()` read the sprite's values, 0 for everything else. */
-const CUSTOM_VERT = VERT.replace(
+export const CUSTOM_VERT = VERT.replace(
   "void main() {\n  v_local = a_corner;",
   `layout(location=${USER_LOC}) in vec2 a_user;
 out highp vec2 v_user;
@@ -396,19 +396,19 @@ void main() {
   v_user = a_user;
   v_local = a_corner;`,
 );
-const CUSTOM_FRAG_HEADER = `${FRAG_BASE}in highp vec2 v_user;
+export const CUSTOM_FRAG_HEADER = `${FRAG_BASE}in highp vec2 v_user;
 float user() { return v_user.x; }
 float user2() { return v_user.y; }
 `;
 
 // Flash: push colour toward white while keeping alpha (premultiplied).
-const FRAG_MAIN = `
+export const FRAG_MAIN = `
 void main() {
   vec4 t = effect(v_color, v_uv);
   outColor = vec4(mix(t.rgb, vec3(t.a), v_flash), t.a);
 }`;
 
-const FRAG = `${FRAG_HEADER}vec4 effect(vec4 color, highp vec2 uv) { return source(uv) * color; }${FRAG_MAIN}`;
+export const FRAG = `${FRAG_HEADER}vec4 effect(vec4 color, highp vec2 uv) { return source(uv) * color; }${FRAG_MAIN}`;
 
 /** Linear mode's last pass: the sRGB framebuffer onto the canvas, one full-screen quad. */
 const PRESENT_VERT = `#version 300 es
@@ -433,7 +433,7 @@ void main() {
 }`;
 
 /** Uniform locations of a per-copy program (`EACH_VERT` plus any fragment stage). */
-function eachProgram(gl: WebGL2RenderingContext, program: WebGLProgram): EachProgram {
+export function eachProgram(gl: WebGL2RenderingContext, program: WebGLProgram): EachProgram {
   const u = (name: string) => gl.getUniformLocation(program, name);
   return {
     program,
@@ -454,7 +454,7 @@ function eachProgram(gl: WebGL2RenderingContext, program: WebGLProgram): EachPro
 }
 
 /** A linked program and the view size last uploaded to it, so `u_view` is only sent when it changes. */
-interface ProgramInfo {
+export interface ProgramInfo {
   program: WebGLProgram;
   view: WebGLUniformLocation | null;
   w: number;
@@ -462,7 +462,7 @@ interface ProgramInfo {
 }
 
 /** A program on the shared instance format: `ProgramInfo` plus the uniforms sprites read. */
-interface BatchProgram extends ProgramInfo {
+export interface BatchProgram extends ProgramInfo {
   linear: WebGLUniformLocation | null;
   mt: WebGLUniformLocation | null;
   snapok: WebGLUniformLocation | null;
@@ -470,11 +470,11 @@ interface BatchProgram extends ProgramInfo {
 }
 
 /** A layer's GPU copy for one context: one static instance buffer per run of up to `UNITS` images. */
-interface BuiltLayer {
+export interface BuiltLayer {
   segments: { buffer: WebGLBuffer; vao: WebGLVertexArrayObject; count: number; srcs: TextureSource[]; smooth: boolean[] }[];
 }
 
-interface CustomProgram extends BatchProgram {
+export interface CustomProgram extends BatchProgram {
   slots: Map<string, Slot>;
 }
 
@@ -482,7 +482,7 @@ interface CustomProgram extends BatchProgram {
 const FLOATS = 13;
 const STRIDE = FLOATS * 4 + 4;
 
-interface CachedTexture {
+export interface CachedTexture {
   tex: WebGLTexture;
   /** 1 / width and ±1 / height, so UV maths multiplies instead of divides. */
   iw: number;
@@ -510,7 +510,7 @@ export class WebGL2Backend implements Backend {
   readonly kind = "webgl2" as const;
   readonly raw: RawContext;
   protected readonly gl: WebGL2RenderingContext;
-  private readonly capacity = 16_384;
+  protected readonly capacity = 16_384;
   private readonly data = new ArrayBuffer(this.capacity * STRIDE);
   private readonly f32 = new Float32Array(this.data);
   private readonly u32 = new Uint32Array(this.data);
@@ -519,6 +519,8 @@ export class WebGL2Backend implements Backend {
   private userBuffer: WebGLBuffer | undefined;
   /** A sprite in the pending batch set user values, so the batch uploads them. */
   private userUsed = false;
+  /** Sprites carry more than the instance (a custom shader's user values, a depth): `extrasOf` stores it. */
+  protected extras = false;
   // GPU objects are recreated after a context loss, so they are not readonly.
   private instanceBuffer!: WebGLBuffer;
   private readonly textures = new Map<TextureSource, CachedTexture>();
@@ -530,27 +532,27 @@ export class WebGL2Backend implements Backend {
   private trilinear!: WebGLSampler;
   private mipped = new WeakSet<WebGLTexture>();
   private gpuFormats?: Map<CompressedFormat, { unorm: number; srgb: number }>;
-  private main!: BatchProgram;
+  protected main!: BatchProgram;
   /** The program sprite batches draw with: `main`, or a custom shader's inside `withShader`. */
   protected active!: BatchProgram;
-  private shader: Shader | null = null;
+  protected shader: Shader | null = null;
   private readonly customs = new Map<Shader, CustomProgram>();
   /** Custom shaders compiled for per-copy sprites, so effects keep the instanced path. */
   private readonly eachCustoms = new Map<Shader, EachCustom>();
   protected vao!: WebGLVertexArrayObject;
   private quadBuffer!: WebGLBuffer;
   private copyPipe!: CopyPipeline;
-  private each!: EachPipeline;
+  protected each!: EachPipeline;
   /** Made on the first shape, so apps that draw none never build them. */
-  private shapePipe: ShapePipeline | undefined;
-  private shapes: ShapeBuffer | undefined;
+  protected shapePipe: ShapePipeline | undefined;
+  protected shapes: ShapeBuffer | undefined;
   private stagingScale = new Float32Array(0);
   private stagingRot = new Float32Array(0);
   private stagingUser = new Float32Array(0);
   private stagingUser2 = new Float32Array(0);
   private stagingFrame = new Float32Array(0);
   private staging = new Float32Array(0);
-  private readonly targets = new Map<RenderTarget, { fbo: WebGLFramebuffer; cached: CachedTexture }>();
+  protected readonly targets = new Map<RenderTarget, { fbo: WebGLFramebuffer; cached: CachedTexture }>();
   /** Where drawing goes: a render target, or null for the canvas. */
   protected target: RenderTarget | null = null;
   /** Height in pixels of the current destination, for flipping scissor rectangles. */
@@ -600,7 +602,7 @@ export class WebGL2Backend implements Backend {
   private lastSmooth = false;
   private lastSrc: TextureSource | null = null;
   private last: CachedTexture | undefined;
-  private count = 0;
+  protected count = 0;
 
   /**
    * Remember `t` as the texture for `src`, the one-entry cache behind the fast path. An image still loading gets
@@ -661,7 +663,7 @@ export class WebGL2Backend implements Backend {
   }
 
   /** Create program, buffers and the white texture. Runs at start and after a context restore. */
-  private setup(): void {
+  protected setup(): void {
     const gl = this.gl;
     this.outH = gl.drawingBufferHeight;
     const program = link(gl, VERT, FRAG);
@@ -742,7 +744,7 @@ export class WebGL2Backend implements Backend {
   }
 
   /** Clear the bound destination. The canvas is premultiplied, so a see-through clear colour is premultiplied too. */
-  private clearTo(clear: number): void {
+  protected clearTo(clear: number): void {
     const gl = this.gl;
     const a = (clear & 0xff) / 255;
     const ch = this.linearOut ? byteToLinear : (b: number) => b / 255;
@@ -756,7 +758,7 @@ export class WebGL2Backend implements Backend {
   }
 
   /** The sRGB framebuffer linear mode draws into, sized to the canvas, and the program that copies it out. */
-  private out: { fbo: WebGLFramebuffer; tex: WebGLTexture; w: number; h: number } | undefined;
+  protected out: { fbo: WebGLFramebuffer; tex: WebGLTexture; w: number; h: number } | undefined;
   private present: { program: WebGLProgram; vao: WebGLVertexArrayObject } | undefined;
 
   /** The frame's destination: the canvas, or in linear mode the sRGB framebuffer. Shared mode draws into the host's. */
@@ -840,8 +842,8 @@ export class WebGL2Backend implements Backend {
     smooth: boolean,
   ): void {
     if (this.lost) return;
-    // Custom effects run in the sprite program, so they end a mixed shape batch.
-    if (this.shader && this.shapes && this.shapes.count > 0) this.flushShapes();
+    // Custom effects run in the sprite program, and a depth's in its own stream, so they end a mixed shape batch.
+    if (this.extras && this.shapes && this.shapes.count > 0) this.flushShapes();
     // Fast path: consecutive draws from the same source skip the texture lookup.
     if (src !== null && src === this.target) throw new Error("spryte: can't draw a render target into itself");
     const t = src === null ? this.white : src === this.lastSrc && this.last ? this.last : this.texture(src);
@@ -850,7 +852,7 @@ export class WebGL2Backend implements Backend {
     if (this.count === this.capacity) this.flush();
     const unit = this.unitFor(t, smooth, sameAsLast, src);
     const shapes = this.shapes;
-    if (shapes && shapes.count > 0 && !this.shader) {
+    if (shapes && shapes.count > 0 && !this.extras) {
       // Shapes pending: join their batch instead of breaking it.
       shapes.sprite(
         m,
@@ -916,11 +918,11 @@ export class WebGL2Backend implements Backend {
         m[5] === bm[5];
       this.bver = ver;
     }
-    if (this.shader) this.userOf(o);
+    if (this.extras) this.extrasOf(o);
   }
 
   /** Store `o.user` and `o.user2`, when set, for the instance just written under a custom shader. */
-  private userOf(o: SpriteDrawOptions): void {
+  protected extrasOf(o: SpriteDrawOptions): void {
     if ((o.user === undefined && o.user2 === undefined) || this.lost || this.count === 0) return;
     this.userData ??= new Float32Array(this.capacity * 2);
     const i = (this.count - 1) * 2;
@@ -930,7 +932,7 @@ export class WebGL2Backend implements Backend {
   }
 
   /** Layers' GPU copies on this context; a lost context drops them all, and they're built again from the layer. */
-  private layers = new WeakMap<Layer, BuiltLayer>();
+  protected layers = new WeakMap<Layer, BuiltLayer>();
 
   replay(layer: Layer, m: Matrix): boolean {
     if (this.lost) return true;
@@ -983,7 +985,7 @@ export class WebGL2Backend implements Backend {
    * `SNAP` set where `write()` would round, so the shader rounds after the replay transform. Undefined when a
    * sprite was recorded under a scale, rotation or skew (`Draw` then replays the calls one by one).
    */
-  private buildLayer(layer: Layer): BuiltLayer | undefined {
+  protected buildLayer(layer: Layer): BuiltLayer | undefined {
     const items = layer.items;
     for (const it of items) if (it.m[0] !== 1 || it.m[1] !== 0 || it.m[2] !== 0 || it.m[3] !== 1) return undefined;
     const gl = this.gl;
@@ -1087,7 +1089,7 @@ export class WebGL2Backend implements Backend {
     // A sprite under a different transform than the batch's, or joining pending shapes, goes as a quad: same batch.
     if (
       (this.sprites && (m[0] !== bm[0] || m[1] !== bm[1] || m[2] !== bm[2] || m[3] !== bm[3] || m[4] !== bm[4] || m[5] !== bm[5])) ||
-      (shapes && shapes.count > 0 && !this.shader)
+      (shapes && shapes.count > 0 && !this.extras)
     ) {
       const q = this.fallback;
       placeAt(m, fr.w, fr.h, x, y, ox, oy, sx, sy, r, q);
@@ -1509,6 +1511,7 @@ export class WebGL2Backend implements Backend {
       }
     if (this.shader) this.shader.onChange = undefined;
     this.shader = shader;
+    this.extras = shader !== null;
     if (!next) return;
     this.active = next;
     this.gl.useProgram(next.program);
@@ -1572,7 +1575,7 @@ export class WebGL2Backend implements Backend {
   }
 
   /** A target's framebuffer and texture, created on first use. */
-  private targetStore(target: RenderTarget): { fbo: WebGLFramebuffer; cached: CachedTexture } {
+  protected targetStore(target: RenderTarget): { fbo: WebGLFramebuffer; cached: CachedTexture } {
     let store = this.targets.get(target);
     if (store) return store;
     const gl = this.gl;
@@ -1656,7 +1659,7 @@ export class WebGL2Backend implements Backend {
   }
 
   /** A custom shader's effect compiled against the per-copy vertex stage, on first use. */
-  private eachCustom(shader: Shader): EachCustom {
+  protected eachCustom(shader: Shader): EachCustom {
     let p = this.eachCustoms.get(shader);
     if (p) return p;
     const gl = this.gl;
@@ -1749,7 +1752,7 @@ export class WebGL2Backend implements Backend {
     this.shapes.mesh(m, xy, uv, indices, icount, sx * t.iw, t.v0 + sy * t.ih, t.iw, t.ih, bytes(color), flash, unit);
   }
 
-  private flushShapes(): void {
+  protected flushShapes(): void {
     const s = this.shapes;
     if (!s || s.count === 0) return;
     if (this.lost) {
@@ -1783,7 +1786,7 @@ export class WebGL2Backend implements Backend {
     gl.bindVertexArray(this.vao);
   }
 
-  private shapePipeline(): ShapePipeline {
+  protected shapePipeline(): ShapePipeline {
     const gl = this.gl;
     const program = link(gl, SHAPE_VERT, FRAG, "shape");
     gl.useProgram(program);
@@ -1843,12 +1846,16 @@ export class WebGL2Backend implements Backend {
       this.sprites = false;
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.f32, 0, this.count * (STRIDE / 4));
+    // Fresh storage for every batch, as the other streamed buffers get. Rewriting the start of the buffer with
+    // bufferSubData made the GPU finish the frame's earlier batches first: on a Mali-G715 phone, 200 batch breaks
+    // took 253 ms a frame that way and 16.8 ms (the display's refresh) this way. Writing each batch further along
+    // the same buffer was worse still (1.6 s), so it's a new allocation each time.
+    gl.bufferData(gl.ARRAY_BUFFER, this.f32, gl.STREAM_DRAW, 0, this.count * (STRIDE / 4));
     const user = this.userUsed ? this.userData : undefined;
     if (user) {
       this.userBuffer ??= this.createUserBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, this.userBuffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, user, 0, this.count * 2);
+      gl.bufferData(gl.ARRAY_BUFFER, user, gl.STREAM_DRAW, 0, this.count * 2);
       gl.enableVertexAttribArray(USER_LOC);
       // Disabled, the attribute reads the context-wide constant, which other programs on this context may have set.
     } else if (this.shader) gl.vertexAttrib2f(USER_LOC, 0, 0);
@@ -1877,7 +1884,7 @@ export class WebGL2Backend implements Backend {
   }
 
   /** Upload `u_view` to a program if the destination size changed since it last drew. The program must be bound. */
-  private syncView(p: ProgramInfo): void {
+  protected syncView(p: ProgramInfo): void {
     if (p.w === this.viewW && p.h === this.viewH) return;
     this.gl.uniform2f(p.view, this.viewW, this.viewH);
     p.w = this.viewW;
@@ -1917,7 +1924,7 @@ export class WebGL2Backend implements Backend {
     }
   }
 
-  private custom(shader: Shader): CustomProgram {
+  protected custom(shader: Shader): CustomProgram {
     let p = this.customs.get(shader);
     if (p) return p;
     const gl = this.gl;
@@ -1934,7 +1941,7 @@ export class WebGL2Backend implements Backend {
   }
 
   /** `customSlots` for a custom program just bound. If it throws, the program goes and the active one is bound again. */
-  private slotsOf(program: WebGLProgram): Map<string, Slot> {
+  protected slotsOf(program: WebGLProgram): Map<string, Slot> {
     try {
       return customSlots(this.gl, program);
     } catch (e) {
@@ -1944,7 +1951,7 @@ export class WebGL2Backend implements Backend {
     }
   }
 
-  private texture(src: TextureSource): CachedTexture {
+  protected texture(src: TextureSource): CachedTexture {
     const hit = this.textures.get(src);
     if (hit) return hit;
     if (src instanceof RenderTarget) return this.targetStore(src).cached;
@@ -2078,7 +2085,7 @@ function sampler(gl: WebGL2RenderingContext, min: number, mag = min): WebGLSampl
   return s;
 }
 
-function batchProgram(gl: WebGL2RenderingContext, program: WebGLProgram): BatchProgram {
+export function batchProgram(gl: WebGL2RenderingContext, program: WebGLProgram): BatchProgram {
   const at = (name: string) => gl.getUniformLocation(program, name);
   return {
     program,
@@ -2092,7 +2099,7 @@ function batchProgram(gl: WebGL2RenderingContext, program: WebGLProgram): BatchP
   };
 }
 
-function link(gl: WebGL2RenderingContext, vs: string, fs: string, label = "WebGL2"): WebGLProgram {
+export function link(gl: WebGL2RenderingContext, vs: string, fs: string, label = "WebGL2"): WebGLProgram {
   const pre = prelude(linearContexts.has(gl));
   const compile = (type: number, source: string) => {
     const shader = gl.createShader(type);

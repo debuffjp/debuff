@@ -10,6 +10,7 @@ import {
   createRenderer,
   createSharedRenderer,
   type Draw,
+  depth,
   type Filter,
   type Frame,
   filter,
@@ -23,6 +24,7 @@ import {
   nineSlice,
   polygon,
   polyline,
+  type RendererOptions,
   ring,
   roundRect,
   Shader,
@@ -1882,6 +1884,344 @@ function hostCanvas(): WebGL2RenderingContext {
   if (raw.kind === "webgl2") raw.gl.getExtension("WEBGL_lose_context")?.loseContext();
   check("frames of shapes only under blendSpace linear: no GL error", error === 0, `0x${error.toString(16)}`);
   check("frames of shapes only under blendSpace linear: the shape is drawn", pixel[1] > 240, `${pixel.join(",")}`);
+}
+
+// Each batch uploads into fresh storage: cutting a frame into many more batches, over several frames and past a
+// full batch of 16,384, draws the same pixels.
+{
+  const frames = async (extraBreaks: boolean): Promise<Uint8Array> => {
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const draw = createRenderer(canvas, { backend: "webgl2", smooth: false });
+    await draw.ready;
+    draw.resize(W, H);
+    const out = new Uint8Array(W * H * 4);
+    for (let f = 0; f < 3; f++) {
+      draw.begin("#102030", W / 2, H / 2, 2);
+      const n = f === 1 ? 40_000 : 3_000;
+      const group = (from: number) => {
+        for (let i = from; i < Math.min(n, from + 25); i++) {
+          if (i % 50 === 0) draw.blend(i % 100 === 0 ? "add" : "normal");
+          draw.sprite(img, (i * 7.3 + f * 3) % 80, (i * 3.1) % 60, { alpha: 0.5, tint: i % 3 ? "#fff" : "#f80" });
+        }
+      };
+      // A clip of the whole view changes no pixel, but setting and clearing it ends the batch.
+      for (let i = 0; i < n; i += 25) {
+        if (extraBreaks) draw.clip(0, 0, W / 2, H / 2, () => group(i));
+        else group(i);
+      }
+      draw.blend("normal");
+      draw.end();
+    }
+    const raw = draw.raw;
+    if (raw.kind === "webgl2") raw.gl.readPixels(0, 0, W, H, raw.gl.RGBA, raw.gl.UNSIGNED_BYTE, out);
+    draw.dispose();
+    if (raw.kind === "webgl2") raw.gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return flipRows(out);
+  };
+  record("a frame cut into 1,600 more batches draws the same, over three frames (webgl2)", await frames(false), await frames(true));
+}
+
+// depth() (ADR 0020): scenes drawn out of order against the depth buffer match the same scenes in painter's order.
+{
+  /** A scene on a fresh canvas with these renderer options, read back top-down. */
+  const renderWith = async (opts: RendererOptions, scene: (draw: Draw) => void): Promise<Uint8Array> => {
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const draw = createRenderer(canvas, { backend: "webgl2", smooth: false, ...opts });
+    await draw.ready;
+    draw.resize(W, H);
+    draw.begin("#102030", W / 2, H / 2, 2);
+    scene(draw);
+    draw.end();
+    const raw = draw.raw;
+    const out = new Uint8Array(W * H * 4);
+    if (raw.kind === "webgl2") raw.gl.readPixels(0, 0, W, H, raw.gl.RGBA, raw.gl.UNSIGNED_BYTE, out);
+    draw.dispose();
+    if (raw.kind === "webgl2") raw.gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return flipRows(out);
+  };
+  const at = (px: Uint8Array, x: number, y: number) => Array.from(px.subarray((y * W + x) * 4, (y * W + x) * 4 + 4));
+  // A plus sign: opaque arms, fully transparent corners, so cutout and blending agree pixel for pixel.
+  const plus = document.createElement("canvas");
+  plus.width = 10;
+  plus.height = 10;
+  const g = plus.getContext("2d") as CanvasRenderingContext2D;
+  g.fillStyle = "#fff";
+  g.fillRect(3, 0, 4, 10);
+  g.fillRect(0, 3, 10, 4);
+  // A solid square for opaque mode.
+  const square = document.createElement("canvas");
+  square.width = 8;
+  square.height = 8;
+  const sg = square.getContext("2d") as CanvasRenderingContext2D;
+  sg.fillStyle = "#fff";
+  sg.fillRect(0, 0, 8, 8);
+  const range = { range: [0, 10] as const };
+
+  // Cutout drawn nearest first, then a blended pane behind a box.
+  const painter = await renderWith({}, (d) => {
+    d.sprite(plus, 20, 20, { tint: "#e23" }); // far
+    d.sprite(plus, 24, 24, { tint: "#cffb2d" }); // near
+    d.sprite(plus, 40, 22, { tint: "#38f", alpha: 0.5 }); // glass, behind the box below
+    d.sprite(plus, 44, 24, { tint: "#fc0" }); // box
+    d.rect(0, 0, 80, 8, "#ffffff80"); // after depth: blends as usual
+  });
+  const cutFirst = await renderWith({ depth: true }, (d) => {
+    depth(d, "cutout", range, () => {
+      d.sprite(plus, 24, 24, { tint: "#cffb2d", depth: 2 });
+      d.sprite(plus, 44, 24, { tint: "#fc0", depth: 2 });
+      d.sprite(plus, 20, 20, { tint: "#e23", depth: 1 });
+    });
+    depth(d, "blend", range, () => d.sprite(plus, 40, 22, { tint: "#38f", alpha: 0.5, depth: 1 }));
+    d.rect(0, 0, 80, 8, "#ffffff80");
+  });
+  record("depth(): cutout nearest first and a blended pane behind == painter's order (webgl2)", painter, cutFirst);
+
+  // Opaque mode, nearest first, and equal depths keep call order.
+  const solid = (d: Draw, near: boolean) => {
+    if (near) {
+      d.sprite(square, 30, 30, { tint: "#38f", depth: 3 });
+      d.sprite(square, 26, 26, { tint: "#e23", depth: 1 });
+      d.sprite(square, 50, 30, { tint: "#fc0", depth: 2 });
+      d.sprite(square, 54, 33, { tint: "#cffb2d", depth: 2 });
+    } else {
+      d.sprite(square, 26, 26, { tint: "#e23" });
+      d.sprite(square, 30, 30, { tint: "#38f" });
+      d.sprite(square, 50, 30, { tint: "#fc0" });
+      d.sprite(square, 54, 33, { tint: "#cffb2d" });
+    }
+  };
+  record(
+    "depth(): opaque nearest first, ties in call order == painter's order (webgl2)",
+    await renderWith({}, (d) => solid(d, false)),
+    await renderWith({ depth: true }, (d) => depth(d, "opaque", range, () => solid(d, true))),
+  );
+
+  // Cutout keeps pixels at half alpha and up at full alpha, and drops the rest.
+  record(
+    "depth(): cutout draws alpha 0.75 at full alpha and drops alpha 0.4 (webgl2)",
+    await renderWith({}, (d) => d.sprite(plus, 30, 30, { tint: "#e23" })),
+    await renderWith({ depth: true }, (d) =>
+      depth(d, "cutout", range, () => {
+        d.sprite(plus, 30, 30, { tint: "#e23", alpha: 0.75 });
+        d.sprite(plus, 50, 30, { tint: "#38f", alpha: 0.4 });
+      }),
+    ),
+  );
+
+  // Rects and text without a depth sit at the block's `at`.
+  record(
+    "depth(): a rect at the block's at hides a sprite drawn later behind it (webgl2)",
+    await renderWith({}, (d) => {
+      d.sprite(square, 40, 30, { tint: "#38f" });
+      d.rect(30, 26, 20, 8, "#e23");
+    }),
+    await renderWith({ depth: true }, (d) =>
+      depth(d, "opaque", { range: [0, 10], at: 5 }, () => {
+        d.rect(30, 26, 20, 8, "#e23");
+        d.sprite(square, 40, 30, { tint: "#38f", depth: 2 });
+      }),
+    ),
+  );
+
+  // draw.sprites: per-copy depths, and options.depth for every copy.
+  const xy = new Float32Array([20, 20, 24, 24, 28, 28]);
+  record(
+    "depth(): draw.sprites with each.depth nearest first == painter's order (webgl2)",
+    await renderWith({}, (d) => {
+      d.sprites(square, new Float32Array([20, 20]), 1, { tint: "#fc0" });
+      d.sprites(square, new Float32Array([24, 24]), 1, { tint: "#e23" });
+      d.sprites(square, new Float32Array([28, 28]), 1, { tint: "#38f" });
+      d.sprite(square, 50, 30, { tint: "#38f" });
+      d.sprites(square, new Float32Array([54, 33]), 1, { tint: "#cffb2d" });
+    }),
+    await renderWith({ depth: true }, (d) =>
+      depth(d, "opaque", range, () => {
+        d.sprites(square, xy, 3, { tint: "#fc0" }, { depth: new Float32Array([1, 2, 3]) });
+        d.sprites(square, new Float32Array(xy.subarray(2, 4)), 1, { tint: "#e23", depth: 2 });
+        d.sprites(square, new Float32Array(xy.subarray(4, 6)), 1, { tint: "#38f", depth: 3 });
+        d.sprites(square, new Float32Array([54, 33]), 1, { tint: "#cffb2d", depth: 6 });
+        d.sprite(square, 50, 30, { tint: "#38f", depth: 4 });
+      }),
+    ),
+  );
+
+  // A recorded layer keeps its depths.
+  record(
+    "depth(): a replayed layer keeps its recorded depths (webgl2)",
+    await renderWith({}, (d) => {
+      d.sprite(square, 26, 26, { tint: "#e23" });
+      d.sprite(square, 30, 30, { tint: "#38f" });
+      d.sprite(square, 34, 34, { tint: "#fc0" });
+    }),
+    await renderWith({ depth: true }, (d) => {
+      const layer = d.record((r) => {
+        r.sprite(square, 30, 30, { tint: "#38f", depth: 2, origin: [0.5, 0.5] });
+        r.sprite(square, 26, 26, { tint: "#e23", depth: 1, origin: [0.5, 0.5] });
+      });
+      depth(d, "opaque", range, () => {
+        d.sprite(square, 34, 34, { tint: "#fc0", depth: 3 });
+        d.replay(layer);
+      });
+      layer.dispose();
+    }),
+  );
+
+  // Per-pixel depth from a custom shader's depth(): the bar's left half in front of a square, its right half behind.
+  const split = new Shader(`vec4 effect(vec4 color, highp vec2 uv) { return source(uv) * color; }
+highp float depth(highp float d, highp vec2 uv) { return d + (frameUv().x < 0.5 ? 1.0 : -1.0); }`);
+  const px = await renderWith({ depth: true }, (d) => {
+    depth(d, "opaque", range, () => {
+      d.withShader(split, () => d.sprite(plus, 40, 30, { tint: "#e23", scaleX: 4, scaleY: 0.6, depth: 5 }));
+      d.sprite(plus, 40, 30, { tint: "#38f", scaleX: 2.4, scaleY: 0.6, depth: 5 });
+    });
+  });
+  // At scale 2 the bar spans canvas x 40..120 and the square 56..104, both around canvas y 60.
+  const left = at(px, 62, 60);
+  const right = at(px, 98, 60);
+  check(
+    "depth(): a shader's depth() puts the bar's left half in front (red) and its right half behind (blue)",
+    (left[0] as number) > 200 && (left[2] as number) < 80 && (right[2] as number) > 200 && (right[0] as number) < 120,
+    `${left} / ${right}`,
+  );
+
+  // Depth inside a render target made with { depth: "buffer" }, drawn twice so the second pass starts cleared.
+  const inTarget = (withDepth: boolean) => (d: Draw) => {
+    const t = d.createTarget(80, 60, withDepth ? { depth: "buffer", depthBits: 16 } : {});
+    for (let pass = 0; pass < 2; pass++)
+      d.into(t, () => {
+        if (withDepth)
+          depth(d, "opaque", range, () => {
+            d.sprite(square, 34, 34, { tint: "#fc0", depth: 3 });
+            d.sprite(square, 30, 30, { tint: "#38f", depth: 2 });
+            d.sprite(square, 26, 26, { tint: "#e23", depth: 1 });
+          });
+        else {
+          d.sprite(square, 26, 26, { tint: "#e23" });
+          d.sprite(square, 30, 30, { tint: "#38f" });
+          d.sprite(square, 34, 34, { tint: "#fc0" });
+        }
+      });
+    d.sprite(t, 40, 30);
+    d.disposeTarget(t);
+  };
+  record(
+    "depth(): inside a target with a 16-bit depth buffer == painter's order (webgl2)",
+    await renderWith({}, inTarget(false)),
+    await renderWith({ depth: true }, inTarget(true)),
+  );
+
+  // Linear blending: the sRGB framebuffer gets the depth buffer.
+  record(
+    "depth(): under blendSpace linear == painter's order (webgl2)",
+    await renderWith({ blendSpace: "linear" }, (d) => solid(d, false)),
+    await renderWith({ blendSpace: "linear", depth: true }, (d) => depth(d, "opaque", range, () => solid(d, true))),
+  );
+
+  // mask() inside a block: what it wraps draws in call order, then composites at `at`, behind a nearer sprite.
+  record(
+    "depth(): a mask inside a block composites at the block's at (webgl2)",
+    await renderWith({}, (d) => {
+      mask(
+        d,
+        () => d.rect(20, 20, 40, 30, "#fff"),
+        () => {
+          d.sprite(square, 30, 30, { tint: "#e23" });
+          d.sprite(square, 34, 32, { tint: "#fc0" });
+        },
+      );
+      d.sprite(square, 40, 34, { tint: "#38f" });
+    }),
+    await renderWith({ depth: true }, (d) =>
+      depth(d, "cutout", { range: [0, 10], at: 1 }, () => {
+        d.sprite(square, 40, 34, { tint: "#38f", depth: 5 });
+        mask(
+          d,
+          () => d.rect(20, 20, 40, 30, "#fff"),
+          () => {
+            d.sprite(square, 30, 30, { tint: "#e23" });
+            d.sprite(square, 34, 32, { tint: "#fc0" });
+          },
+        );
+      }),
+    ),
+  );
+
+  // Canvas 2D: the block runs in call order.
+  record(
+    "depth(): on Canvas 2D a block draws in call order (2d)",
+    await render((d) => solid(d, true), "2d"),
+    await render((d) => depth(d, "opaque", range, () => solid(d, true)), "2d"),
+  );
+
+  // Refusals: no depth buffer, shared mode, inside mask(), a range the wrong way round.
+  const throws = (fn: () => void) => {
+    try {
+      fn();
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  {
+    const c = document.createElement("canvas");
+    const d = createRenderer(c, { backend: "webgl2" });
+    d.begin("#000", 10, 10, 1);
+    const noBuffer = throws(() => depth(d, "opaque", range, () => {}));
+    const insideMask = throws(() =>
+      mask(
+        d,
+        () => d.rect(0, 0, 5, 5, "#fff"),
+        () => depth(d, "opaque", range, () => {}),
+      ),
+    );
+    d.end();
+    const raw = d.raw;
+    d.dispose();
+    if (raw.kind === "webgl2") raw.gl.getExtension("WEBGL_lose_context")?.loseContext();
+    const c2 = document.createElement("canvas");
+    const d2 = createRenderer(c2, { backend: "webgl2", depth: true });
+    d2.begin("#000", 10, 10, 1);
+    const backwards = throws(() => depth(d2, "opaque", { range: [5, 1] }, () => {}));
+    // The renderer still draws after a refusal.
+    depth(d2, "opaque", range, () => d2.rect(0, 0, 10, 10, "#fff"));
+    d2.end();
+    const raw2 = d2.raw;
+    d2.dispose();
+    if (raw2.kind === "webgl2") raw2.gl.getExtension("WEBGL_lose_context")?.loseContext();
+    const gl = hostCanvas();
+    const shared = createSharedRenderer(gl, { smooth: false });
+    shared.draw.begin(null, W, H, 1);
+    const inShared = throws(() => depth(shared.draw, "opaque", range, () => {}));
+    shared.draw.end();
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    check(
+      "depth() throws without a depth buffer, inside mask(), with a backwards range and in shared mode",
+      noBuffer && insideMask && backwards && inShared,
+      `${noBuffer} ${insideMask} ${backwards} ${inShared}`,
+    );
+  }
+
+  const bits = (opts: RendererOptions) => {
+    const c = document.createElement("canvas");
+    const d = createRenderer(c, { backend: "webgl2", ...opts });
+    const raw = d.raw;
+    const n = raw.kind === "webgl2" ? (raw.gl.getParameter(raw.gl.DEPTH_BITS) as number) : -1;
+    d.dispose();
+    if (raw.kind === "webgl2") raw.gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return n;
+  };
+  const none = bits({});
+  const some = bits({ depth: true });
+  const linear = bits({ depth: true, blendSpace: "linear" });
+  check(
+    "the canvas has a depth buffer only with depth: true, and under linear blending its framebuffer has it instead",
+    none === 0 && some >= 16 && linear === 0,
+    `${none} / ${some} / ${linear} bits`,
+  );
 }
 
 (window as unknown as { __checks: unknown }).__checks = results;

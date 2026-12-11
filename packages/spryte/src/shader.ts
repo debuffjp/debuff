@@ -62,6 +62,11 @@ export interface ShaderTextureOptions {
  * fx.set("noise", noiseCanvas, { smooth: true });
  * ```
  *
+ * Inside a `depth()` block (since 0.18) a shader may also define `highp float depth(highp float d, highp vec2 uv)`
+ * to give each pixel its own depth: `d` is the sprite's depth, and it returns this pixel's, both in the block's range
+ * units (larger nearer). Only shaders that define it write per-pixel depth, which turns off early depth tests on
+ * most phone GPUs for their draws.
+ *
  * WebGL2 only. On the Canvas 2D fallback, drawing inside `withShader` happens without the effect (warned once).
  */
 export class Shader {
