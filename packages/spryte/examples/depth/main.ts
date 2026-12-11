@@ -7,6 +7,11 @@
 // around every glass pane instead of grouping them, and "flushes" breaks today's batch as often with blend switches
 // and no depth, to tell the cost of depth state from the cost of batch breaks. "unused" is today with a depth buffer nobody reads, and
 // "nodiscard" draws the cutouts without discard: it looks wrong on purpose and only isolates discard's cost.
+//
+// Two loads. "res" raises the canvas's resolution, as the spike did. "fill" keeps the screen's resolution and
+// draws the city's sprites several times over at the same depth, raised until "today" misses the display's
+// refresh: equal depths pass LEQUAL, so every copy is shaded, tested and written, and the cost of depth, discard
+// and per-pixel depth shows instead of hiding under the refresh.
 import { createRenderer, type Draw, depth, gpuTimer, Shader, spriteOptions } from "spryte";
 
 type Variant = "today" | "unused" | "flushes" | "depth" | "perpixel" | "interleaved" | "nodiscard";
@@ -208,7 +213,8 @@ function sortKeys(s: Scene): void {
   order.sort((a, b) => (keys[a] as number) - (keys[b] as number));
 }
 
-function drawScene(draw: Draw, s: Scene, v: Variant, w: number, h: number): void {
+/** Draw the city: `layers` copies of every sprite (the fill load), the ground once. */
+function drawScene(draw: Draw, s: Scene, v: Variant, w: number, h: number, layers = 1): void {
   const range = { range: [-4, 2 * s.grid + 8] as [number, number] };
   const lo = -4;
   const ground = () => {
@@ -235,16 +241,17 @@ function drawScene(draw: Draw, s: Scene, v: Variant, w: number, h: number): void
     sortKeys(s);
     draw.push();
     camera();
-    for (const i of order) {
-      if (i < nb) drawBox(draw, s, i);
-      else if (i < nb + nw) drawWalker(draw, s, i - nb);
-      else if (v === "flushes") {
-        // As many batch breaks as "interleaved", with no depth involved: isolates what the breaks cost.
-        draw.blend("add");
-        drawPane(draw, s, i - nb - nw);
-        draw.blend("normal");
-      } else drawPane(draw, s, i - nb - nw);
-    }
+    for (const i of order)
+      for (let k = 0; k < layers; k++) {
+        if (i < nb) drawBox(draw, s, i);
+        else if (i < nb + nw) drawWalker(draw, s, i - nb);
+        else if (v === "flushes") {
+          // As many batch breaks as "interleaved", with no depth involved: isolates what the breaks cost.
+          draw.blend("add");
+          drawPane(draw, s, i - nb - nw);
+          draw.blend("normal");
+        } else drawPane(draw, s, i - nb - nw);
+      }
     draw.pop();
     return;
   }
@@ -254,23 +261,25 @@ function drawScene(draw: Draw, s: Scene, v: Variant, w: number, h: number): void
   camera();
   const solid = v === "nodiscard" ? "opaque" : "cutout";
   depth(draw, solid, range, () => {
-    if (v === "perpixel")
-      draw.withShader(boxDepth, () => {
-        for (let i = 0; i < nb; i++) drawBox(draw, s, i);
-      });
-    else
-      for (let i = 0; i < nb; i++) {
-        drawBox(draw, s, i);
-        if (v === "interleaved" && i % Math.max(1, Math.floor(nb / np)) === 0) {
-          const p = Math.floor(i / Math.max(1, Math.floor(nb / np)));
-          if (p < np) depth(draw, "blend", range, () => drawPane(draw, s, p));
+    for (let k = 0; k < layers; k++) {
+      if (v === "perpixel")
+        draw.withShader(boxDepth, () => {
+          for (let i = 0; i < nb; i++) drawBox(draw, s, i);
+        });
+      else
+        for (let i = 0; i < nb; i++) {
+          drawBox(draw, s, i);
+          if (v === "interleaved" && i % Math.max(1, Math.floor(nb / np)) === 0) {
+            const p = Math.floor(i / Math.max(1, Math.floor(nb / np)));
+            if (p < np) depth(draw, "blend", range, () => drawPane(draw, s, p));
+          }
         }
-      }
-    for (let i = 0; i < nw; i++) drawWalker(draw, s, i);
+      for (let i = 0; i < nw; i++) drawWalker(draw, s, i);
+    }
   });
   if (v !== "interleaved")
     depth(draw, "blend", range, () => {
-      for (let i = 0; i < np; i++) drawPane(draw, s, i);
+      for (let k = 0; k < layers; k++) for (let i = 0; i < np; i++) drawPane(draw, s, i);
     });
   draw.pop();
 }
@@ -290,6 +299,10 @@ pick.innerHTML = VARIANTS.map((v) => `<option value="${v}">${v}: ${NOTES[v]}</op
 
 const params = new URLSearchParams(location.search);
 const BOXES_AT = Number(params.get("n")) || 1500;
+/** The fill load's city: fewer boxes, so each covers more of the screen, drawn `layers` times. */
+const FILL_BOXES = Number(params.get("fn")) || 300;
+/** The variants the fill load runs: the ones whose GPU cost is the question. */
+const FILL_VARIANTS: Variant[] = ["today", "unused", "depth", "perpixel", "nodiscard"];
 
 let stop: (() => void) | undefined;
 let gpuName = "";
@@ -297,6 +310,8 @@ let pixels = "";
 
 interface Stats {
   variant: Variant;
+  /** "res 2x" or "fill 8x": which load, and how much of it. */
+  load: string;
   frame: number;
   p95: number;
   js: number;
@@ -312,7 +327,8 @@ const p95 = (a: number[]) => [...a].sort((x, y) => x - y)[Math.floor(a.length * 
  * Show variant `v` with `n` boxes, the canvas at `res` times the screen's resolution. With `seconds`, time it after
  * a one-second warm-up and resolve the stats; a failure resolves with its message instead of stopping the run.
  */
-function show(v: Variant, n: number, seconds = 0, res = 1): Promise<Stats> {
+function show(v: Variant, n: number, seconds = 0, res = 1, layers = 1): Promise<Stats> {
+  const load = layers > 1 ? `fill ${layers}x` : `res ${res}x`;
   stop?.();
   stage.replaceChildren();
   const el = document.createElement("canvas");
@@ -322,6 +338,7 @@ function show(v: Variant, n: number, seconds = 0, res = 1): Promise<Stats> {
   el.height = Math.round(stage.clientHeight * dpr);
   const failed = (e: unknown): Stats => ({
     variant: v,
+    load,
     frame: Number.NaN,
     p95: Number.NaN,
     js: Number.NaN,
@@ -378,7 +395,7 @@ function show(v: Variant, n: number, seconds = 0, res = 1): Promise<Stats> {
         step(scene, dt);
         timer.begin();
         draw.begin("#10161c", w, h, scale);
-        drawScene(draw, scene, v, w, h);
+        drawScene(draw, scene, v, w, h, layers);
         draws = draw.drawCalls;
         draw.end();
         timer.end();
@@ -392,6 +409,7 @@ function show(v: Variant, n: number, seconds = 0, res = 1): Promise<Stats> {
             finish();
             resolve({
               variant: v,
+              load,
               frame: median(frames),
               p95: p95(frames),
               js: median(js),
@@ -412,12 +430,14 @@ function show(v: Variant, n: number, seconds = 0, res = 1): Promise<Stats> {
 
 const results: Stats[] = [];
 let resolution = 1;
+let layers = 1;
 const fmt = (x: number | undefined) => (x === undefined || Number.isNaN(x) ? "–" : x.toFixed(2));
-const row = (r: Stats) => [r.variant, fmt(r.frame), fmt(r.p95), fmt(r.js), fmt(r.gpu), String(r.draws), r.error ?? ""];
+const row = (r: Stats) => [r.variant, r.load, fmt(r.frame), fmt(r.p95), fmt(r.js), fmt(r.gpu), String(r.draws), r.error ?? ""];
+const HEAD = ["variant", "load", "frame ms", "p95", "JS ms", "GPU ms", "draws", "error"];
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 function render(): void {
   table.innerHTML =
-    "<tr><th>variant</th><th>frame ms</th><th>p95</th><th>JS ms</th><th>GPU ms</th><th>draws</th><th>error</th></tr>" +
+    `<tr>${HEAD.map((h) => `<th>${h}</th>`).join("")}</tr>` +
     results
       .map(
         (r) =>
@@ -426,7 +446,7 @@ function render(): void {
             .join("")}</tr>`,
       )
       .join("");
-  env.textContent = `${navigator.userAgent}\nGPU: ${gpuName}\nbuffer ${pixels} (${resolution}x the screen's resolution), DPR ${window.devicePixelRatio}, boxes ${BOXES_AT}`;
+  env.textContent = `${navigator.userAgent}\nGPU: ${gpuName}\nres load: ${resolution}x the screen's resolution, ${BOXES_AT} boxes; fill load: ${layers}x layers, ${FILL_BOXES} boxes; last buffer ${pixels}, DPR ${window.devicePixelRatio}`;
 }
 
 /** Raise the resolution until "today" misses the display's refresh by a third, or until 3x. */
@@ -442,6 +462,35 @@ async function calibrate(): Promise<number> {
   return 3;
 }
 
+/** Raise the fill load until "today" misses the display's refresh by a third, or until 32 layers. */
+async function calibrateFill(): Promise<number> {
+  const idle = await show("today", 50, 1);
+  if (idle.error) throw new Error(idle.error);
+  for (const l of [2, 4, 8, 16, 32]) {
+    status.textContent = `Finding a fill load this device can't hold at full rate: ${l} layers…`;
+    const r = await show("today", FILL_BOXES, 1.5, 1, l);
+    if (r.error) throw new Error(r.error);
+    if (r.frame > idle.frame * 1.33 || l === 32) return l;
+  }
+  return 32;
+}
+
+/** Run `variants` twice, interleaved, keeping each one's faster run: thermal drift hits all of them alike. */
+async function rounds(variants: Variant[], n: number, res: number, fill: number, label: string): Promise<void> {
+  let i = 0;
+  for (let round = 0; round < 2; round++)
+    for (const v of variants) {
+      i++;
+      status.textContent = `${label}, run ${i} of ${2 * variants.length}: ${v}. Keep the screen on; wait for "Done".`;
+      const r = await show(v, n, 4, res, fill);
+      const prev = results.find((x) => x.variant === v && x.load === r.load);
+      if (!prev) results.push(r);
+      else if (!r.error && (prev.error || r.frame < prev.frame || (r.frame === prev.frame && r.js < prev.js)))
+        results[results.indexOf(prev)] = r;
+      render();
+    }
+}
+
 let running = false;
 async function runAll(): Promise<void> {
   if (running) return;
@@ -450,19 +499,10 @@ async function runAll(): Promise<void> {
   try {
     const forced = Number(params.get("res"));
     resolution = forced > 0 ? forced : await calibrate();
-    // Two rounds, interleaved, keeping each variant's faster run: thermal drift hits all of them alike.
-    let i = 0;
-    for (let round = 0; round < 2; round++)
-      for (const v of VARIANTS) {
-        i++;
-        status.textContent = `Run ${i} of ${2 * VARIANTS.length}: ${v}. Keep the screen on; wait for "Done".`;
-        const r = await show(v, BOXES_AT, 4, resolution);
-        const prev = results.find((x) => x.variant === v);
-        if (!prev) results.push(r);
-        else if (!r.error && (prev.error || r.frame < prev.frame || (r.frame === prev.frame && r.js < prev.js)))
-          results[results.indexOf(prev)] = r;
-        render();
-      }
+    await rounds(VARIANTS, BOXES_AT, resolution, 1, "Resolution load");
+    const forcedFill = Number(params.get("layers"));
+    layers = forcedFill > 1 ? forcedFill : await calibrateFill();
+    await rounds(FILL_VARIANTS, FILL_BOXES, 1, layers, "Fill load");
     status.textContent = `Done. Copy the results and send them back. Lower is better; "today" is the baseline.`;
   } catch (e) {
     status.textContent = `Stopped: ${e instanceof Error ? e.message : String(e)}. Copy what's there and send it back.`;
@@ -476,12 +516,7 @@ async function runAll(): Promise<void> {
 pick.addEventListener("change", () => void show(pick.value as Variant, 300));
 (document.getElementById("run") as HTMLButtonElement).addEventListener("click", () => void runAll());
 (document.getElementById("copy") as HTMLButtonElement).addEventListener("click", async () => {
-  const text = [
-    ["variant", "frame ms", "p95", "JS ms", "GPU ms", "draws", "error"].join("\t"),
-    ...results.map((r) => row(r).join("\t")),
-    status.textContent,
-    env.textContent,
-  ].join("\n");
+  const text = [HEAD.join("\t"), ...results.map((r) => row(r).join("\t")), status.textContent, env.textContent].join("\n");
   try {
     await navigator.clipboard.writeText(text);
     status.textContent = "Copied.";
