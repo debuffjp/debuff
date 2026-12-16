@@ -1,5 +1,15 @@
 # @debuffjp/core
 
+## 0.36.0
+
+### Patch Changes
+
+- Updated dependencies [86a8443]
+- Updated dependencies [87e774d]
+- Updated dependencies [d1b20cb]
+- Updated dependencies [54e7c07]
+  - spryte@0.18.0
+
 ## 0.35.0
 
 ### Minor Changes

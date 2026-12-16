@@ -1,5 +1,21 @@
 # spryte
 
+## 0.18.0
+
+### Minor Changes
+
+- 87e774d: `depth(draw, mode, { range, at }, fn)` draws against a depth buffer, so what's nearer hides what's behind it whatever the call order: isometric scenes, walls in front of and behind people. Give sprites `{ depth }` (larger nearer), `draw.sprites` `each.depth`, and draw in three modes: `"opaque"` (written, no blending), `"cutout"` (pixels below half alpha dropped, the rest at full alpha) and `"blend"` (tested, not written, blended). spryte never reorders draws. Replayed layers keep their depths, shapes and text sit at the block's `at`, a custom shader can set each pixel's depth by defining `float depth(float d, vec2 uv)`, and render targets take `{ depth: "buffer", depthBits: 16 | 24 }`. Needs `createRenderer(canvas, { depth: true })`. The code loads with the first call: games that never use it grow by 140 bytes. See ADR 0020.
+- d1b20cb: `draw.external(run)` runs raw GPU code in the middle of a frame, in draw order. On WebGL2, spryte submits what's queued, unbinds its sampler objects, calls `run` with the raw context, then binds again its program, vertex array, blend state, destination, viewport, clip and the GL state it keeps fixed. Code that draws with its own GL state, such as three.js rendering on the same context, fits between two sprites. On Canvas 2D, `run` gets the context between `save()` and `restore()`.
+  
+  `draw.lend(key, texture, width, height, { flipY })` draws a GL texture spryte doesn't own, such as a three.js render target's texture, wherever an image goes: `key` is a new `ExternalTexture`. spryte never uploads to or deletes the texture. `flipY: true` is for textures rendered into a framebuffer, which are stored bottom row first; source rectangles still count from the top left. Lending again replaces the texture, and `draw.invalidate(key)` forgets it. Canvas 2D skips lent textures.
+  
+  A guide (debuff.jp `/spryte/three-js`) and `examples/three` show three.js rendering into a `WebGLRenderTarget` inside `draw.external` and drawn with `draw.lend`. three.js is a dependency of the example only. `@debuffjp/core` games reach both through `game.draw` with no core change, and import `ExternalTexture` from `spryte`. Core pins spryte exactly; the release moves that pin to the new version and publishes core with it.
+- 54e7c07: The canvas no longer gets a depth buffer it never uses. WebGL's default gave every spryte canvas one (usually 24 bits, about 4 bytes per pixel: some 12 MB on a 1170 × 2532 phone screen), and Chrome cleared it every frame. A game that sets up its own depth tests through `draw.raw` passes the new `depth: true` option to `createRenderer` to keep it.
+
+### Patch Changes
+
+- 86a8443: Frames with many batches no longer stall on Mali GPUs. Each batch used to rewrite the start of one instance buffer, which made the GPU finish the frame's earlier batches first: on a Mali-G715 phone, 200 batch breaks (blend, shader or clip changes, or more than 8 images) took 253 ms a frame. Each batch now gets fresh storage, as `draw.sprites`, shapes and lines already did, and the same frame holds the display's 16.8 ms refresh. Custom shaders' `user` values upload the same way.
+
 ## 0.17.0
 
 ### Minor Changes
