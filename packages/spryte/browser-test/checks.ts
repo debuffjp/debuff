@@ -11,6 +11,7 @@ import {
   createSharedRenderer,
   type Draw,
   depth,
+  ExternalTexture,
   type Filter,
   type Frame,
   filter,
@@ -2221,6 +2222,91 @@ highp float depth(highp float d, highp vec2 uv) { return d + (frameUv().x < 0.5 
     "the canvas has a depth buffer only with depth: true, and under linear blending its framebuffer has it instead",
     none === 0 && some >= 16 && linear === 0,
     `${none} / ${some} / ${linear} bits`,
+  );
+}
+
+// draw.external: raw GL between two sprites lands in draw order, and spryte draws on afterwards. Then a texture
+// rendered by raw GL into a framebuffer, lent with flipY, draws the right way up.
+{
+  const canvas = document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = H;
+  const draw = createRenderer(canvas, { backend: "webgl2", smooth: false });
+  await draw.ready;
+  draw.resize(W, H);
+  const raw = draw.raw;
+  const px = new Uint8Array(W * H * 4);
+  let error = 0;
+  if (raw.kind === "webgl2") {
+    const gl = raw.gl;
+    const shader = (type: number, src: string) => {
+      const s = gl.createShader(type) as WebGLShader;
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      return s;
+    };
+    const program = gl.createProgram() as WebGLProgram;
+    gl.attachShader(program, shader(gl.VERTEX_SHADER, "#version 300 es\nin vec2 p; void main() { gl_Position = vec4(p, 0, 1); }"));
+    gl.attachShader(
+      program,
+      shader(gl.FRAGMENT_SHADER, "#version 300 es\nprecision mediump float; uniform vec4 c; out vec4 o; void main() { o = c; }"),
+    );
+    gl.linkProgram(program);
+    const buffer = gl.createBuffer();
+    const vao = gl.createVertexArray();
+    // Fill clip-space rectangle x0..x1, y0..y1 with colour c, on whatever is bound.
+    const fill = (x0: number, y0: number, x1: number, y1: number, c: number[]) => {
+      gl.useProgram(program);
+      gl.bindVertexArray(vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([x0, y0, x1, y0, x0, y1, x1, y1]), gl.STREAM_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.disable(gl.BLEND);
+      gl.uniform4fv(gl.getUniformLocation(program, "c"), c);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    };
+    gl.bindAttribLocation(program, 0, "p");
+    gl.linkProgram(program);
+    // A 4 x 4 texture whose top half (as rendered, y up) is red and bottom half blue.
+    const tex = gl.createTexture() as WebGLTexture;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 4, 4);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    const fbo = gl.createFramebuffer();
+    const view = new ExternalTexture();
+    draw.begin("#000", W, H, 1);
+    draw.rect(0, 0, 20, 20, "#00ff00");
+    draw.external((r) => {
+      if (r.kind !== "webgl2") return;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      gl.viewport(0, 0, 4, 4);
+      fill(-1, 0, 1, 1, [1, 0, 0, 1]);
+      fill(-1, -1, 1, 0, [0, 0, 1, 1]);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, W, H);
+      // Over the right half of the green square and past it: x 10..30 of 160, y 0..20 of 120 from the top.
+      fill(10 / 80 - 1, 1 - 20 / 60, 30 / 80 - 1, 1, [1, 1, 1, 1]);
+    });
+    draw.rect(25, 0, 20, 20, "#ff00ff");
+    draw.lend(view, tex, 4, 4, { flipY: true });
+    draw.sprite(view, 60, 0, { origin: [0, 0], scaleX: 5, scaleY: 5 });
+    draw.end();
+    error = gl.getError();
+    gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  }
+  draw.dispose();
+  if (raw.kind === "webgl2") raw.gl.getExtension("WEBGL_lose_context")?.loseContext();
+  // readPixels rows run bottom up.
+  const at = (x: number, y: number) => Array.from(px.subarray(((H - 1 - y) * W + x) * 4, ((H - 1 - y) * W + x) * 4 + 3)).join(",");
+  const got = [at(5, 10), at(15, 10), at(27, 10), at(35, 10), at(70, 2), at(70, 17)];
+  const want = ["0,255,0", "255,255,255", "255,0,255", "255,0,255", "255,0,0", "0,0,255"];
+  check(
+    "draw.external draws in order between sprites, and a lent flipY texture is upright",
+    error === 0 && got.join(" ") === want.join(" "),
+    got.join(" "),
   );
 }
 

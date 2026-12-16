@@ -48,10 +48,17 @@ import type { CompressedFormat, CompressedTexture } from "./ktx2.js";
 import type { Layer } from "./layer.js";
 import type { Shader } from "./shader.js";
 import type { ShapeBuffer } from "./shapes.js";
-import type { RenderTarget, TargetFormat } from "./target.js";
+import type { ExternalTexture, RenderTarget, TargetFormat } from "./target.js";
 
 /** Image sources the renderer can draw. Textures are cached per source object. */
-export type TextureSource = HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | RenderTarget | CompressedTexture;
+export type TextureSource =
+  | HTMLImageElement
+  | HTMLCanvasElement
+  | OffscreenCanvas
+  | ImageBitmap
+  | RenderTarget
+  | CompressedTexture
+  | ExternalTexture;
 
 /**
  * What `Backend.external` hands the code it runs.
@@ -142,6 +149,11 @@ export interface Backend {
    */
   external?(run: (gl: WebGL2RenderingContext, at: ExternalContext) => void): void;
   /**
+   * `draw.external`: submit queued drawing, run `run` with the raw context, then restore the state the backend
+   * assumes between draws. Missing means `run` is called with nothing to submit or restore.
+   */
+  foreign?(run: (raw: RawContext) => void): void;
+  /**
    * Fill (`width` 0) or stroke a path of `n` points (x0, y0, x1, y1, …) in the units `m` maps to logical space.
    * `aa` is one device pixel in those units, for edge antialiasing where the backend does its own. The
    * tessellator comes from the shape functions, so it's only in apps that draw shapes.
@@ -202,7 +214,7 @@ export interface Backend {
   /** Drop cached GPU data for a source whose pixels changed. */
   invalidate(src: TextureSource): void;
   /** Draw `key` from a texture spryte didn't create (top row first), which it samples but never uploads to or deletes. */
-  lend?(key: TextureSource, tex: WebGLTexture, w: number, h: number): void;
+  lend?(key: TextureSource, tex: WebGLTexture, w: number, h: number, flipY: boolean): void;
   /**
    * Copy `w × h` pixels of `from` into `dst` at (`x`, `y`), where `dst` (a canvas this backend may hold as a
    * texture) has already been updated the same way. Lets a texture atlas upload one new region instead of

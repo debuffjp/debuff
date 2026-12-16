@@ -3,7 +3,7 @@ import { rgbaToCss } from "./color.js";
 import { type CopySpec, copyAt, frameAt } from "./copies.js";
 import { CompressedTexture } from "./ktx2.js";
 import type { Shader } from "./shader.js";
-import { RenderTarget } from "./target.js";
+import { ExternalTexture, RenderTarget } from "./target.js";
 
 type Surface = HTMLCanvasElement | OffscreenCanvas;
 
@@ -268,6 +268,14 @@ export class Canvas2DBackend implements Backend {
     this.smoothing = undefined;
   }
 
+  foreign(run: (raw: RawContext) => void): void {
+    // The current destination: the canvas, or a render target's canvas inside `draw.into`.
+    const ctx = this.ctx;
+    ctx.save();
+    run({ kind: "2d", ctx });
+    ctx.restore();
+  }
+
   invalidate(src: TextureSource): void {
     this.shades.delete(src);
     if (this.memo?.src === src) this.memo = null;
@@ -310,6 +318,8 @@ export class Canvas2DBackend implements Backend {
   /** What `drawImage` takes for `src`, or null for a compressed texture, which Canvas 2D can't decode. */
   private drawable(src: TextureSource): CanvasImageSource | null {
     if (src instanceof RenderTarget) return this.surface(src);
+    // A lent GL texture: there is none on Canvas 2D.
+    if (src instanceof ExternalTexture) return null;
     if (!(src instanceof CompressedTexture)) return src;
     if (!this.warnedCompressed) {
       this.warnedCompressed = true;

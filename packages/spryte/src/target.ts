@@ -44,3 +44,13 @@ export class RenderTarget {
       throw new Error(`spryte: render target size must be positive whole pixels, got ${width}×${height}`);
   }
 }
+
+/**
+ * A stand-in image for a GL texture spryte doesn't own, such as a three.js render target's texture on the same
+ * context. Give it a texture with `draw.lend(view, texture, width, height)`, then draw it like any image. Its
+ * `width` and `height` are the size last lent (0 before). WebGL2 only: the Canvas 2D fallback skips it. Since 0.18.
+ */
+export class ExternalTexture {
+  width = 0;
+  height = 0;
+}

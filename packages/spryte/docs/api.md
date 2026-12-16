@@ -103,7 +103,7 @@ Hashing `user()` with `time` in the shader gives each copy its own flicker or ti
 | `alpha` | Global alpha multiplier. |
 | `smooth` | Default filtering. |
 | `font` | Default font: a CSS string, a `BitmapFont`, or a function returning one (evaluated lazily). |
-| `invalidate(image)` | Re-upload an image whose pixels changed. |
+| `invalidate(image)` | Re-upload an image whose pixels changed. For an `ExternalTexture`, forget its lent texture. |
 
 ### Optional features
 
@@ -289,7 +289,7 @@ shared.draw.sprites(bullet, positions, count);
 shared.draw.end();
 ```
 
-- At `begin()` spryte binds its own program, vertex array and blend state, and resets depth test, face culling, colour mask and `UNPACK_FLIP_Y`. It keeps the host's scissor and stencil, so a camera viewport or mask applies to spryte too, and its own `clip()` intersects the host's scissor. At `end()` it gives the host's scissor back and unbinds sampler objects, which would otherwise override the texture filtering of a host written for WebGL1. It does not restore the host's program, vertex array, texture bindings or viewport: the host must rebind what it needs after the slot, as engines with cached GL state do (Phaser does).
+- At `begin()` spryte binds its own program, vertex array and blend state, and resets depth test, face culling, colour mask and `UNPACK_FLIP_Y` (from 0.18, the whole fixed state listed in `docs/architecture.md`, the same set `draw.external` restores). It keeps the host's scissor and stencil, so a camera viewport or mask applies to spryte too, and its own `clip()` intersects the host's scissor. At `end()` it gives the host's scissor back and unbinds sampler objects, which would otherwise override the texture filtering of a host written for WebGL1. It does not restore the host's program, vertex array, texture bindings or viewport: the host must rebind what it needs after the slot, as engines with cached GL state do (Phaser does).
 - Context loss belongs to the host: it must `preventDefault` on `webglcontextlost` for the browser to restore the context. spryte listens to both events without claiming them, draws nothing while lost, and rebuilds its GPU objects at the first `begin()` after the restore, inside the host's slot, even when the loss and restore both happened between two frames.
 - `borrow(image)` lends spryte the host's own GPU texture for an image, so a texture both draw isn't uploaded twice. Return `{ texture, width, height, flipY }`, or null for spryte to upload its own copy. spryte asks once per image per frame, so a texture the host frees or re-creates is never drawn stale; keep it cheap. (Added in 0.6, where it was asked once per image and the answer kept; from 0.7 it is asked every frame.) The texture must hold premultiplied alpha. spryte never writes to or deletes it. `spryte/phaser` and `spryte/pixi` set it up for you.
 - The separate export costs nothing in apps that don't use it, and an app that only uses it never loads the Canvas 2D fallback.
@@ -333,6 +333,38 @@ app.stage.addChild(spryteContainer(new RenderContainer({}), (draw) => draw.sprit
 | `spryteContainer(container, render, options?)` | `render(draw)` runs each frame in the `RenderContainer`'s slot, in the container's local coordinates: its transform, its parents' and its render group's apply. Masks, render textures and filters apply; a `RenderContainer` has no bounds, so give a filtered container a `filterArea`. Afterwards the helper resets Pixi's cached GL state, so Pixi rebinds what it needs. Images Pixi has uploaded (`texture.source.resource`) draw from Pixi's own GPU textures, and stay marked as used, so Pixi's texture GC keeps them. Returns the container, with `spryte: { draw, dispose }`; `dispose` runs when the container is destroyed. The container's alpha, tint and blend mode don't apply: set them in `draw` calls. |
 
 Needs Pixi's WebGL renderer, which runs on WebGL2 (`preference: "webgl"`; WebGPU isn't supported). Tested with PixiJS 8.22.0 (`npm run test:pixi` runs the example's real-GPU checks).
+
+## Raw GPU code mid-frame: external and lend (0.18+)
+
+`draw.external(run)` runs your own GPU code between two draws, in draw order: what `run` draws lands over everything drawn before it and under everything drawn after. `draw.lend(key, texture, width, height, { flipY })` draws a GL texture spryte doesn't own as an image. Together they put three.js (or any WebGL2 code) on spryte's context with no copy:
+
+```ts
+import { ExternalTexture } from "spryte";
+const view = new ExternalTexture();
+const rt = new THREE.WebGLRenderTarget(320, 180);
+THREE.ColorManagement.enabled = false;          // three.js writes linear light into targets otherwise: too dark here
+const three = new THREE.WebGLRenderer({ canvas, context: draw.raw.gl }); // the same WebGL2 context
+three.outputColorSpace = THREE.LinearSRGBColorSpace;
+// each frame:
+draw.begin("#000", w, h, dpr);
+draw.sprite(sky, 0, 0);
+draw.external(() => {
+  three.resetState();               // three.js caches GL state: spryte changed it
+  three.setRenderTarget(rt);
+  three.render(scene, camera);
+  three.setRenderTarget(null);
+});
+draw.lend(view, three.properties.get(rt.texture).__webglTexture, 320, 180, { flipY: true });
+draw.sprite(view, 0, 0, { origin: [0, 0] });
+draw.end();
+```
+
+- WebGL2: `external` submits what's queued, unbinds spryte's sampler objects on units 0 to 7 (so `run`'s own texture filtering applies), and calls `run(draw.raw)`. After it, spryte binds again its program, vertex array, blend (`FUNC_ADD`, the current mode's `blendFunc`), the current destination (a render target inside `into()`, else the canvas or the host's framebuffer) and its viewport, the scissor for the current `clip()`, and the fixed state in `docs/architecture.md`. So `run` may change any GL state, but must not leave a texture spryte draws into bound to a unit. Skipped while the context is lost.
+- Canvas 2D: `run` gets the current context (a render target's inside `into()`) between `save()` and `restore()`.
+- `lend` keys a texture to an `ExternalTexture`, which every image draw then takes (`draw.sprite(view, ...)`, `draw.sprite({ image: view, x, y, w, h }, ...)`). `width` and `height` are the texture's pixels; source rectangles count from its top-left corner. `flipY: true` is for a texture stored bottom row first, as anything rendered into a framebuffer is. spryte never uploads to or deletes it. Lend again with a new texture or size to replace it; `draw.invalidate(view)` forgets it. Drawing an `ExternalTexture` before it's lent throws. The texture should hold premultiplied alpha. Canvas 2D skips lent textures.
+- Lend after each render: after a context loss and restore, three.js makes a new texture for the target, and `lend` costs nothing when the texture and size are unchanged. The guide on debuff.jp (`/spryte/three-js`) and `examples/three` (`npm run example:three`, `npm run test:three`) have the whole setup. three.js is a dependency of the example only.
+- `@debuffjp/core` games get both through `game.draw` with no core change; `ExternalTexture` comes from `spryte` itself.
+- Inside `createSharedRenderer` both work the same, and `external` gives back the host's framebuffer, scissor (intersected with the current clip) and stencil test.
 
 ## Diagnostics and escape hatches
 

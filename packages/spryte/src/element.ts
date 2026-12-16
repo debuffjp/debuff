@@ -130,7 +130,7 @@ export function drawElement(draw: Draw, el: HTMLElement, x: number, y: number, o
     // Unit 0 is now bound to this texture; spryte's next flush rebinds whatever its batch needs.
   }
   const key = el as unknown as TextureSource;
-  draw.backend.lend?.(key, up.tex, pw, ph);
+  draw.backend.lend?.(key, up.tex, pw, ph, false);
   draw.sprite({ image: key, x: 0, y: 0, w: pw, h: ph }, x, y, {
     origin: [0, 0],
     scaleX: w / pw,
