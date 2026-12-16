@@ -1,6 +1,7 @@
 {
   "name": "@debuffjp/lockstep",
   "version": "0.0.0",
+  "private": true,
   "description": "Write a shader once in typed TypeScript; get GLSL ES 3.00, WGSL and a fast CPU twin in plain JavaScript that matches the GPU",
   "keywords": [
     "shader",
