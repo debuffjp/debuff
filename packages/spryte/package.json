@@ -66,6 +66,8 @@
     "example:batches": "vite examples/batches",
     "example:depth": "vite examples/depth",
     "test:pixi": "node examples/pixi/check.mjs",
+    "example:three": "vite examples/three",
+    "test:three": "node examples/three/check.mjs",
     "test:browser": "node browser-test/run.mjs"
   },
   "publishConfig": {

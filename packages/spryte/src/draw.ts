@@ -15,7 +15,7 @@ import type { CompressedFormat } from "./ktx2.js";
 import { Layer, type LayerItem } from "./layer.js";
 import { asData } from "./linear.js";
 import { Shader } from "./shader.js";
-import { RenderTarget, type TargetFormat, type TargetOptions } from "./target.js";
+import { type ExternalTexture, RenderTarget, type TargetFormat, type TargetOptions } from "./target.js";
 
 /** A rectangular region of an image, in source pixels. */
 export interface Frame {
@@ -825,7 +825,44 @@ export class Draw {
     return this.backend.contextLost ?? false;
   }
 
-  /** Re-upload a source whose pixels changed (e.g. a canvas you draw into). */
+  /**
+   * Run raw GPU code in the middle of a frame, in draw order: everything drawn before is submitted first, and what
+   * `run` draws lands under everything drawn after. On WebGL2, spryte unbinds its sampler objects first (so your
+   * textures' own filtering applies), and after `run` binds again everything it relies on: its program, vertex
+   * array, blend state, the current destination (render target or canvas) and viewport, the scissor for the
+   * current clip, and the GL state it keeps fixed (listed in `docs/architecture.md`). So `run` may change any GL
+   * state; it should leave nothing it bound that spryte might sample or draw into. Skipped while the context is
+   * lost. On Canvas 2D, `run` gets the current context between `save()` and `restore()`. Since 0.18.
+   *
+   * ```ts
+   * draw.sprite(sky, 0, 0);
+   * draw.external((raw) => { if (raw.kind === "webgl2") renderer.render(scene, camera); }); // three.js on the same context
+   * draw.sprite(view, 0, 0); // a lent ExternalTexture with three.js's render target
+   * ```
+   */
+  external(run: (raw: RawContext) => void): void {
+    if (this.backend.foreign) this.backend.foreign(run);
+    else run(this.backend.raw);
+  }
+
+  /**
+   * Draw `key` as `texture`, a GL texture spryte doesn't own (such as a three.js render target's texture on the same
+   * context), from now on: `draw.sprite({ image: key, x, y, w, h }, ...)` and every other image draw take it.
+   * `width` and `height` are the texture's size in pixels, and source rectangles count from its top-left corner.
+   * Pass `flipY: true` for a texture stored bottom row first, as anything rendered into a framebuffer is. spryte
+   * never uploads to or deletes it; calling again with another texture or size replaces it, and `invalidate(key)`
+   * forgets it. The texture should hold premultiplied alpha. Drawing `key` before it's lent throws. Does nothing on
+   * Canvas 2D, which skips drawing `key`. Since 0.18.
+   */
+  lend(key: ExternalTexture, texture: WebGLTexture, width: number, height: number, options?: { flipY?: boolean }): void {
+    key.width = width;
+    key.height = height;
+    this.frames.delete(key);
+    if (this.lastImage === key) this.lastImage = null;
+    this.backend.lend?.(key, texture, width, height, options?.flipY === true);
+  }
+
+  /** Re-upload a source whose pixels changed (e.g. a canvas you draw into). For an `ExternalTexture`, forget its lent texture. */
   invalidate(src: TextureSource): void {
     this.backend.invalidate(src);
     this.frames.delete(src);
@@ -995,6 +1032,7 @@ function recording(was: Backend): Backend {
     mesh: fail,
     quads: fail,
     copies: fail,
+    foreign: fail,
     setBlend: fail,
     setClip: fail,
     setTarget: fail,
@@ -1021,6 +1059,7 @@ function disposed(was: Backend): Backend {
     mesh: fail,
     quads: fail,
     copies: fail,
+    foreign: fail,
     setBlend: fail,
     setClip: fail,
     setTarget: fail,

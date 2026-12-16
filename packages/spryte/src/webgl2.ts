@@ -15,7 +15,7 @@ import type { Layer } from "./layer.js";
 import { byteToLinear, isData, isStraight, linearContexts, prelude } from "./linear.js";
 import type { Shader, UniformArray, UniformValue } from "./shader.js";
 import type { ShapeBuffer } from "./shapes.js";
-import { RenderTarget, type TargetFormat } from "./target.js";
+import { ExternalTexture, RenderTarget, type TargetFormat } from "./target.js";
 
 /** Texture units sampled per batch. 8 is guaranteed on every WebGL2 implementation's fragment stage (min 16). */
 export const UNITS = 8;
@@ -491,6 +491,8 @@ export interface CachedTexture {
   v0: number;
   /** The host engine's texture (`borrow`): spryte samples it but never uploads to or deletes it. */
   borrowed?: true;
+  /** Lent with `lend`: kept until `invalidate`, where a borrowed texture is asked for again each frame. */
+  lent?: true;
 }
 
 /** Sources spryte uploads itself: every `TextureSource` but a render target. */
@@ -735,6 +737,7 @@ export class WebGL2Backend implements Backend {
       this.shapes.icount = 0;
     }
     this.target = null;
+    this.clip = null;
     this.bindOutput();
     if (this.active !== this.main) this.setShader(null);
     this.viewW = width;
@@ -1240,6 +1243,61 @@ export class WebGL2Backend implements Backend {
     gl.bindVertexArray(this.vao);
   }
 
+  foreign(run: (raw: RawContext) => void): void {
+    if (this.lost) return;
+    // Draw order: everything queued so far goes first.
+    this.flush();
+    const gl = this.gl;
+    // Sampler objects override texture parameters: unbound, the caller's own filtering applies.
+    for (let i = 0; i < UNITS; i++) gl.bindSampler(i, null);
+    run(this.raw);
+    this.submitted++;
+    this.rebind();
+    if (this.target) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.targetStore(this.target).fbo);
+      gl.viewport(0, 0, this.target.width, this.target.height);
+      this.outH = this.target.height;
+    } else this.bindOutput();
+    this.applyClip(this.clip);
+    // The caller may have rebound any texture unit.
+    this.lastSrc = null;
+    this.last = undefined;
+  }
+
+  /**
+   * Bind again the state spryte assumes between draws, after other code used the context: program, vertex array,
+   * blend, the tests spryte keeps off, colour mask, unpack parameters and texture unit 0. Not the destination or
+   * the scissor.
+   */
+  protected rebind(): void {
+    const gl = this.gl;
+    gl.useProgram(this.active.program);
+    gl.bindVertexArray(this.vao);
+    gl.enable(gl.BLEND);
+    gl.blendEquation(gl.FUNC_ADD);
+    this.applyBlend();
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+    gl.disable(gl.RASTERIZER_DISCARD);
+    this.stencil();
+    gl.colorMask(true, true, true, true);
+    gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+    gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+    gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
+  /** spryte never uses the stencil buffer: its test stays off. Shared mode keeps the host's instead. */
+  protected stencil(): void {
+    this.gl.disable(this.gl.STENCIL_TEST);
+  }
+
   external(run: (gl: WebGL2RenderingContext, at: ExternalContext) => void): void {
     if (this.lost) return;
     // Draw order: everything queued so far goes first.
@@ -1401,6 +1459,15 @@ export class WebGL2Backend implements Backend {
   setClip(rect: ClipRect | null): void {
     if (this.lost) return;
     this.flush();
+    this.clip = rect;
+    this.applyClip(rect);
+  }
+
+  /** The current `setClip` rectangle, so `foreign` can set the scissor again after code that changed it. */
+  protected clip: ClipRect | null = null;
+
+  /** Set the scissor for `rect` (null: none) on the bound destination. */
+  protected applyClip(rect: ClipRect | null): void {
     const gl = this.gl;
     if (!rect) {
       gl.disable(gl.SCISSOR_TEST);
@@ -1421,11 +1488,17 @@ export class WebGL2Backend implements Backend {
     // The viewport is set from drawingBufferWidth/Height at the start of each frame.
   }
 
-  lend(key: TextureSource, tex: WebGLTexture, w: number, h: number): void {
+  lend(key: TextureSource, tex: WebGLTexture, w: number, h: number, flipY: boolean): void {
     const cached = this.textures.get(key);
-    if (cached?.tex === tex && cached.iw === 1 / w && cached.ih === 1 / h) return;
-    this.textures.set(key, { tex, iw: 1 / w, ih: 1 / h, v0: 0, borrowed: true });
-    if (this.lastSrc === key) this.lastSrc = null;
+    const ih = flipY ? -1 / h : 1 / h;
+    if (cached?.tex === tex && cached.iw === 1 / w && cached.ih === ih) return;
+    // The pending batch may hold the old texture or size for this key.
+    if (cached) this.flush();
+    this.textures.set(key, { tex, iw: 1 / w, ih, v0: flipY ? 1 : 0, borrowed: true, lent: true });
+    if (this.lastSrc === key) {
+      this.lastSrc = null;
+      this.last = undefined;
+    }
   }
 
   update(dst: TextureSource, x: number, y: number, from: HTMLCanvasElement | OffscreenCanvas, w: number, h: number): void {
@@ -1452,7 +1525,10 @@ export class WebGL2Backend implements Backend {
     this.flush();
     if (!cached.borrowed) this.gl.deleteTexture(cached.tex);
     this.textures.delete(src);
-    if (this.lastSrc === src) this.lastSrc = null;
+    if (this.lastSrc === src) {
+      this.lastSrc = null;
+      this.last = undefined;
+    }
   }
 
   /** Release every GPU object this backend created, so renderers can be created and destroyed repeatedly. */
@@ -1956,6 +2032,7 @@ export class WebGL2Backend implements Backend {
     if (hit) return hit;
     if (src instanceof RenderTarget) return this.targetStore(src).cached;
     if (src instanceof CompressedTexture) return this.uploadCompressed(src);
+    if (src instanceof ExternalTexture) throw new Error("spryte: an ExternalTexture is drawn only after draw.lend gives it a texture");
     const w = "naturalWidth" in src ? src.naturalWidth : src.width;
     const h = "naturalHeight" in src ? src.naturalHeight : src.height;
     // An image still loading is 0×0: nothing to upload, and nothing to remember.
@@ -2031,8 +2108,8 @@ export class WebGL2Backend implements Backend {
 
   /** Drop borrowed textures, so the next use asks the host again: it may have freed or replaced them since. */
   protected forgetBorrowed(): void {
-    for (const [src, cached] of this.textures) if (cached.borrowed) this.textures.delete(src);
-    if (this.last?.borrowed) {
+    for (const [src, cached] of this.textures) if (cached.borrowed && !cached.lent) this.textures.delete(src);
+    if (this.last?.borrowed && !this.last.lent) {
       this.lastSrc = null;
       this.last = undefined;
     }
