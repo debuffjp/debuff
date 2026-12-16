@@ -17,6 +17,21 @@ export function pixel(v: number): number {
  */
 export type BlendMode = "normal" | "add" | "multiply" | "screen" | "erase";
 
+/**
+ * How drawing inside `depth()` meets the depth buffer (since 0.18). `opaque` writes depth with blending off,
+ * `cutout` also drops pixels below half alpha and draws the rest at full alpha, `blend` tests depth without
+ * writing it and blends as usual.
+ */
+export type DepthMode = "opaque" | "cutout" | "blend";
+
+/** @internal A `depth()` block: its mode, its range and the depth of what draws without one of its own. */
+export interface DepthBlock {
+  mode: DepthMode;
+  lo: number;
+  hi: number;
+  at: number;
+}
+
 export interface ClipRect {
   x: number;
   y: number;
@@ -173,6 +188,8 @@ export interface Backend {
   setTarget(target: RenderTarget | null, clear: number | null, width: number, height: number): void;
   /** Draw subsequent quads with a custom fragment effect (null: the default). */
   setShader(shader: Shader | null): void;
+  /** @internal Depth for what follows (`depth()` installs it): see `DepthBackend.setDepth`. WebGL2 only. */
+  setDepth?(mode: DepthMode | null, lo: number, hi: number, at: number): void;
   /** Canvas 2D only: a CSS filter (`"none"` to clear) for subsequent draws. Its presence selects CSS filters in `filter()`. */
   setFilter?(css: string): void;
   /** Free a target's GPU or canvas storage. */

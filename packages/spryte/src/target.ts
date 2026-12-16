@@ -11,6 +11,17 @@ export interface TargetOptions {
    * elsewhere (Canvas 2D, older phones) the target falls back to `rgba8`. Read `target.format` for what you got.
    */
   format?: TargetFormat;
+  /**
+   * Give the target a depth buffer, so `depth()` works while drawing into it with `draw.into` (since 0.18). It
+   * lasts one `into()` call: each call starts with it cleared (unless `clear` is null) and drops it at the end.
+   * WebGL2 only; Canvas 2D ignores it.
+   */
+  depth?: "buffer";
+  /**
+   * Bits of depth per pixel with `depth`: 24 (default, about 4 bytes a pixel on most GPUs) or 16 (2 bytes, 65,536
+   * steps over the block's range). Since 0.18.
+   */
+  depthBits?: 16 | 24;
 }
 
 /**
@@ -26,6 +37,8 @@ export class RenderTarget {
     readonly height: number,
     /** The storage this target really has, after any fallback. */
     readonly format: TargetFormat = "rgba8",
+    /** @internal Bits of its depth buffer (`depth` option), when it has one. */
+    readonly depthBits?: 16 | 24,
   ) {
     if (!(Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0))
       throw new Error(`spryte: render target size must be positive whole pixels, got ${width}×${height}`);

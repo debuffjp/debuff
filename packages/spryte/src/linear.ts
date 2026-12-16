@@ -1,5 +1,8 @@
-/** WebGL2 contexts made with `blendSpace: "linear"`. Shaders linked on them get `SPRYTE_LINEAR` defined. */
-export const linearContexts = new WeakSet<WebGL2RenderingContext>();
+/**
+ * WebGL2 contexts made with `blendSpace: "linear"`. Shaders linked on them get `SPRYTE_LINEAR` defined. The value is
+ * true where the renderer asked for depth (since 0.18): their sRGB framebuffer gets the depth buffer.
+ */
+export const linearContexts = new WeakMap<WebGL2RenderingContext, boolean>();
 
 const dataSources = new WeakSet<object>();
 

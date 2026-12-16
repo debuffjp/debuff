@@ -29,6 +29,19 @@ describe("createRenderer", () => {
     expect(() => createRenderer(canvasWith({ "2d": {} }), { backend: "webgl2" })).toThrow(/WebGL2 is unavailable/);
   });
 
+  it("asks for a WebGL2 context without a depth buffer unless depth is requested", () => {
+    const asked: (WebGLContextAttributes | undefined)[] = [];
+    const canvas = {
+      getContext: (type: string, attributes?: WebGLContextAttributes) => {
+        if (type === "webgl2") asked.push(attributes);
+        return type === "2d" ? { setTransform() {}, fillRect() {} } : null;
+      },
+    } as unknown as HTMLCanvasElement;
+    createRenderer(canvas);
+    createRenderer(canvas, { depth: true });
+    expect(asked.map((a) => a?.depth)).toEqual([false, true]);
+  });
+
   it("throws when the canvas has no usable context", () => {
     expect(() => createRenderer(canvasWith({}))).toThrow(/no WebGL2 or Canvas 2D context/);
   });

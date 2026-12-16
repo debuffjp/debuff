@@ -12,6 +12,7 @@ Everything is exported from `spryte`. Units are **logical**: you choose them in 
 | `smooth` | `true` | Default image filtering. Use `false` for pixel art. Can be overridden per sprite. |
 | `mipmaps` | `false` | Build mip levels for each image on upload, so smooth images drawn well below their size (zoomed-out maps, charts, thumbnails) stay steady instead of shimmering. Costs a third more GPU memory per image. Pad sprite-sheet frames by a few pixels, or neighbours bleed in at small sizes. WebGL2 only; `smooth: false` draws and render targets are unaffected. Added in 0.12.0. |
 | `transparent` | `false` | See-through canvas: clear with an alpha colour (`"#0000"`) to draw over the page or another canvas, such as particles over a PixiJS scene. Opaque is slightly cheaper for the compositor. |
+| `depth` | `false` | Give the canvas a depth buffer, for `depth()` blocks (see [Depth](#depth-018)) or depth tests you set up yourself through `draw.raw`. Outside `depth()` spryte draws in call order and never reads it. Added in 0.18.0; before that every canvas got WebGL's default depth buffer (usually 24 bits, about 4 bytes per pixel) whether or not anything used it. Under `blendSpace: "linear"` the sRGB framebuffer gets the depth buffer instead of the canvas, made on the first `depth()` call. WebGL2 only. |
 | `blendSpace` | `"srgb"` | Where ink meets paper. `"srgb"` mixes sRGB bytes, as CSS and Canvas 2D do, so anti-aliased edges come out dark: dark-on-light text and shapes look heavier, light-on-dark ones thinner. `"linear"` (since 0.13) mixes in linear light, so swapping the colours keeps the weight and glows add up like light. It draws into an sRGB framebuffer and copies it to the canvas at `end()`, one extra full-screen pass (0.05 to 0.13 ms per full-HD frame on a desktop GPU). Colour images and render targets are stored as sRGB; mark data images (MSDF atlases, lookup tables) with `asData(image)` before their first draw (a library can set `image[Symbol.for("spryte.data")] = true` instead, since 0.14.0), and make data render targets with `createTarget(w, h, { data: true })`. Custom shaders receive linear colours and turn their own colour uniforms into linear light with `spryte_toLinear(rgb)`, which is a no-op under `"srgb"`; `SPRYTE_LINEAR` is defined in linear mode. WebGL2 only: Canvas 2D and shared renderers mix sRGB. |
 
 The Canvas 2D backend is a separate chunk, loaded only on fallback. Until it arrives (a few milliseconds), frames draw nothing.
@@ -36,7 +37,7 @@ draw.dispose();                           // frees GPU objects and listeners; th
 | `circle(x, y, r, color)` | Filled, antialiased circle. |
 | `line(x1, y1, x2, y2, width, color)` | Drawn as a rotated rectangle. |
 | `sprite(frameOrImage, x, y, options?)` | Image or `Frame` (`{ image, x, y, w, h }`), anchored at `origin` (default centre). Options: `origin`, `scaleX`, `scaleY`, `rotation` (radians), `flipX`, `flipY`, `alpha`, `tint`, `flash` (0-1 toward white), `smooth`, and from 0.16 `user` and `user2` (floats a custom shader reads as `user()` and `user2()`, see below). **Doesn't allocate:** reuse one options object in hot loops. A game with many call sites that pass different options should build each object with `spriteOptions()` (0.13+, below). |
-| `sprites(frame, positions, count?, options?, each?)` | One frame at many positions: particles, bullets, swarms. `positions` is x, y pairs. On WebGL2, a reused `Float32Array` is uploaded to the GPU as is, with **no JavaScript work per copy**. Other array types are copied into a staging array first, and on the Canvas 2D fallback each copy is drawn as its own quad. Inside `withShader` it stays instanced (before 0.8 it drew one quad per copy there). `options` apply to every copy. `each` adds per-copy values: `scale` (Float32Array), `rotation` (Float32Array, radians) `color` (Uint32Array of `0xRRGGBBAA`, multiplied with the tint), `frame` (an index per copy into the `Frame[]` passed as the first argument, for a belt of different items or an animation at different phases) and, from 0.13, `user` (one float per copy that a custom shader reads as `user()`, see below). Per-copy values combine with `options`: scale multiplies `scaleX`/`scaleY` (flips still apply), rotation adds to `rotation`, colour multiplies the tint per channel, and alpha is `options.alpha` × tint alpha × colour alpha × `draw.alpha`. Scale, rotation and colour are uploaded as is; `frame` is expanded into a uv and size per copy. For interleaved data, see below. Frames on one image stay one draw call; frames across images fall back to one quad per copy, and since 0.12.3 spryte warns about that once in development (`import.meta.env.DEV`). `count` is clamped to the shortest array, and a `NaN` or negative count draws nothing. The output is pixel-identical to a `sprite()` loop with the same values, including pixel snapping (checked on a real GPU by `npm run test:browser`). It's one draw call on WebGL2 and breaks the current batch. |
+| `sprites(frame, positions, count?, options?, each?)` | One frame at many positions: particles, bullets, swarms. `positions` is x, y pairs. On WebGL2, a reused `Float32Array` is uploaded to the GPU as is, with **no JavaScript work per copy**. Other array types are copied into a staging array first, and on the Canvas 2D fallback each copy is drawn as its own quad. Inside `withShader` it stays instanced (before 0.8 it drew one quad per copy there). `options` apply to every copy. `each` adds per-copy values: `scale` (Float32Array), `rotation` (Float32Array, radians) `color` (Uint32Array of `0xRRGGBBAA`, multiplied with the tint), `frame` (an index per copy into the `Frame[]` passed as the first argument, for a belt of different items or an animation at different phases) and, from 0.13, `user` (one float per copy that a custom shader reads as `user()`, see below) and, from 0.18, `depth` (one float per copy inside a `depth()` block, see [Depth](#depth-018)). Per-copy values combine with `options`: scale multiplies `scaleX`/`scaleY` (flips still apply), rotation adds to `rotation`, colour multiplies the tint per channel, and alpha is `options.alpha` × tint alpha × colour alpha × `draw.alpha`. Scale, rotation and colour are uploaded as is; `frame` is expanded into a uv and size per copy. For interleaved data, see below. Frames on one image stay one draw call; frames across images fall back to one quad per copy, and since 0.12.3 spryte warns about that once in development (`import.meta.env.DEV`). `count` is clamped to the shortest array, and a `NaN` or negative count draws nothing. The output is pixel-identical to a `sprite()` loop with the same values, including pixel snapping (checked on a real GPU by `npm run test:browser`). It's one draw call on WebGL2 and breaks the current batch. |
 | `text(text, x, y, options?)` | `font` (CSS string or `BitmapFont`), `color`, `align`, `baseline`, `alpha`. CSS text is rasterised once and cached (LRU, 256 entries). |
 | `measure(text, font?)` | Logical `{ w, h }` that `text()` fills. |
 
@@ -125,6 +126,7 @@ roundRect(draw, 8, 8, 120, 40, 6, "#222c");
 | `nineSlice(draw, frame, x, y, w, h, insets, options?)` | UI panel: corners keep their size (`insets` in source pixels, one number or `[l, t, r, b]`), edges and centre stretch. Nine quads. Options: `tint`, `alpha`, `flash`, `smooth`. |
 | `tiled(draw, frame, x, y, w, h, options?)` | Fill a box with a repeating frame (works inside atlases). Options add `offsetX`, `offsetY` (scroll, wraps) and `scale`. One quad per visible tile. |
 | `mask(draw, shape, fn)` | Keep what `fn` draws only where `shape` draws (soft edges use the shape's alpha). Same units, transform and clips as outside; nests; works inside `into()`. Two offscreen passes at the destination's size, so mask groups, not single sprites. |
+| `depth(draw, mode, options, fn)` | Draw `fn` against a depth buffer, so what's nearer hides what's behind it whatever the call order (0.18+). See [Depth](#depth-018). |
 | `filter(draw, filters, fn)` | Draw `fn` through filters in order: `blur(radius)`, `grayscale()`, `sepia()`, `saturate()`, `hueRotate()`, `brightness()`, `contrast()`, `invert()` (all on both backends, matching CSS filters) and `colorMatrix(m)` (WebGL2 only). Glow: blur an additive copy, then draw the sharp one. On the Canvas 2D fallback, filters use `ctx.filter`: browsers that ignore it (Safari before 18) draw unfiltered, with a warning. |
 
 ## Static layers (0.11+)
@@ -150,6 +152,41 @@ ground.dispose();
 - After a WebGL context loss, the layer's GPU buffers are rebuilt on the next replay. `layer.dispose()` frees them; replaying afterwards builds them again.
 - A render target can do the same job (draw the layer into a target once, then draw the target), but it costs width × height × 4 bytes, can't be larger than `MAX_TEXTURE_SIZE`, and resamples under zoom. A layer has none of those limits.
 
+## Depth (0.18+)
+
+For scenes where call order can't say what's in front: isometric cities, rooms with furniture, a person walking behind one wall and in front of another. Give each sprite a depth, larger nearer, and the GPU's depth buffer hides what's behind, whatever order you draw in. The design is ADR 0020 (`docs/adr/0020-spryte-depth.md` in the debuff repo).
+
+```ts
+import { createRenderer, depth } from "spryte";
+const draw = createRenderer(canvas, { smooth: false, depth: true }); // depth: true gives the canvas a depth buffer
+
+draw.begin("#000", w, h, dpr);                       // clears depth with the colour
+depth(draw, "opaque", { range: [0, 64] }, () => draw.replay(ground));
+depth(draw, "cutout", { range: [0, 64] }, () => {
+  for (const t of things) draw.sprite(t.image, t.x, t.y, { depth: t.wx + t.wy }); // any order
+});
+depth(draw, "blend", { range: [0, 64] }, () => draw.sprite(glass, gx, gy, { depth: gd, alpha: 0.4 }));
+draw.end();
+```
+
+| Mode | Depth test | Depth write | Blending | Pixels below alpha 0.5 | For |
+| --- | --- | --- | --- | --- | --- |
+| `"opaque"` | yes | yes | off | drawn | ground, walls, solid tiles |
+| `"cutout"` | yes | yes | off | dropped; the rest draw at full alpha | pixel art, people, props, foliage |
+| `"blend"` | yes | no | on | blended | glass, smoke, soft edges, particles |
+
+- spryte never reorders draws. Draw opaque, then cutout, then blend. At equal depth the later call wins, as in painter's order. Blended sprites don't hide each other, so draw them back to front yourself, usually with the coarse sort you have anyway.
+- `range: [far, near]` (default `[0, 1]`) is in your own units, such as world `x + y`. Depths outside it clamp to its ends. A change of range or `at` ends the batch.
+- `{ depth }` on `sprite()`, `options.depth` and `each.depth` (per copy, or an offset with `stride`) on `sprites()`. A layer from `record()` keeps the depths its sprites were recorded with, and `replay()` inside a block draws it in one call per eight images as usual.
+- What has no depth of its own (shapes, `rect`, `line`, `circle`, `text`, `mesh`, sprites without the option) sits at the block's `at`, which defaults to the far end. For a label in front of a unit, nest a block with `at` set to the unit's depth.
+- Blending is off in `"opaque"` and `"cutout"`, so `draw.blend()` modes apply only in `"blend"`. Soft-edged art in `"opaque"` gets dark fringes and in `"cutout"` hard edges: draw it in `"blend"`.
+- A custom shader can give each pixel its own depth by defining `highp float depth(highp float d, highp vec2 uv)` beside `effect()`: `d` is the sprite's depth, and it returns this pixel's in range units. `frameUv()`, `user()` and `user2()` are there for boxes and slopes. Only shaders that define it write per-pixel depth, which turns off early depth tests on most phone GPUs for that draw; the rest keep them.
+- Inside `draw.into(target, …)`, the target needs its own depth buffer: `createTarget(w, h, { depth: "buffer" })`, 24 bits, or `depthBits: 16` for half the memory (2 bytes a pixel against about 4, with 65,536 steps over the range). It starts cleared on every `into()` and is dropped at the end. `into()` a target without one inside a block draws in call order there.
+- `mask()` and `filter()` inside a block draw what they wrap in call order, then put the result at the block's `at`, tested and not written whatever the mode. `depth()` inside `mask()` or `filter()` throws.
+- GL code from outside spryte (`lines()`, `draw.raw`) draws without depth, in call order.
+- Blocks nest; the one around comes back after, even if `fn` throws. `depth()` without a depth buffer throws with the fix in the message. In shared mode (inside PixiJS or Phaser) it throws: the host owns the depth buffer. On the Canvas 2D fallback `fn` runs in call order, with one warning.
+- The code behind it loads with the first `depth()` call: a game that never calls it adds 140 bytes (brotli) to its bundle.
+
 ## Render targets
 
 Offscreen images you draw into, then draw like any image: post-processing, glow, cached static layers, minimaps, trails.
@@ -169,6 +206,7 @@ draw.disposeTarget(glow);                             // when you're done with i
 - Targets work on both backends. A real-GPU check confirms that drawing into a target and then drawing the target 1:1 gives the same pixels as drawing directly (`npm run test:browser`).
 - After a WebGL context loss, target contents are blank (GPU memory is gone). Check `draw.contextLost`, or redraw targets each frame.
 - `draw.createTarget(w, h, { format: "rgba16f" })` stores half floats, so values can pass 1: additive light that sums past white, bloom thresholds, dark gradients without banding. It needs WebGL2 with `EXT_color_buffer_float` or `EXT_color_buffer_half_float`; elsewhere, Canvas 2D included, you get an `rgba8` target. Read `target.format` for what you got, or ask first with `draw.supportsTarget("rgba16f")`. It costs width × height × 8 bytes. The canvas still shows 0 to 1, so map the values down (a tone-map shader) when you draw the target out. Since 0.13.
+- `draw.createTarget(w, h, { depth: "buffer" })` gives the target a depth buffer for `depth()` blocks inside `into()`; `depthBits: 16` halves its memory. See [Depth](#depth-018). Since 0.18.
 
 ## Shaders
 
