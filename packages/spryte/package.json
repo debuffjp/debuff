@@ -75,9 +75,9 @@
   },
   "devDependencies": {
     "happy-dom": "^21.0.3",
-    "playwright-core": "1.65.0",
+    "playwright-core": "1.66.0",
     "typescript": "^7.0.2",
-    "vite": "^8.3.7",
+    "vite": "^8.4.2",
     "vitest": "^5.0.5"
   }
 }
