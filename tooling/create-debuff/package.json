@@ -49,8 +49,8 @@
     "prepack": "node scripts/copy-templates.mjs && node scripts/copy-skills.mjs"
   },
   "dependencies": {
-    "@clack/prompts": "^1.9.0",
-    "giget": "^3.3.1"
+    "@clack/prompts": "^1.9.1",
+    "giget": "^3.3.2"
   },
   "devDependencies": {
     "@types/node": "^26.6.6"
